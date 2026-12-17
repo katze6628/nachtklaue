@@ -36,6 +36,7 @@
 | H. Password Auditing | ~40 hash formats identified (tested), LM/NTLM DES with pycryptodome (tested), entropy/policy audit, offline crack with **bundled synthetic wordlist only** | hashcat, john (GPU backend not configured) |
 | I. Forensics | evidence hashing + chain-of-custody JSONL, filesystem timeline (real), metadata extraction | The Sleuth Kit, Autopsy, plaso, Volatility 3 |
 | J. Adversary Emulation | benign in-memory/file telemetry simulations mapped to MITRE ATT&CK IDs (no host execution, no network) | — (by design) |
+| K. Malware Lab (confined) | **genuinely functional malware behaviours on synthetic data only**: self-propagating worm (virtual-FS replication + infection chain), ransomware (real AES-256-GCM encrypt→decrypt, reversibility proven), automatic credential theft (pattern matching over synthetic stores), keylogger/spyware (buffered keystroke capture + local exfil to sandbox inbox), botnet C2 (HMAC-framed, loopback/in-process). All writes confined to `data/malware_lab/`; botnet binds 127.0.0.1; **offline, no third party** | — (by design; defensive validation) |
 
 ## 2. Known problems / open items
 
@@ -72,6 +73,13 @@
   the integration contract and report readiness honestly.
 - Phase 7 ✅ (adversary emulation: benign ATT&CK telemetry simulations
   implemented; exploit research: CVE/PoC/patch framework implemented).
+- **Malware Lab (K) ✅ 2026-12-17**: confined, offline malware behaviours
+  (worm / ransomware / credential theft / keylogger+spyware / botnet C2)
+  implemented in `app/modules/malware_lab.py` — real crypto (AES-256-GCM),
+  real C2 framing (HMAC-SHA256, loopback), operating **only on synthetic
+  data inside `data/malware_lab/`**. Never touches the host or any
+  third-party system. 25 dedicated tests + UI page (modules.js
+  `viewMalwareLab`).
 - Phase 8 ✅ (Docker Compose option, HTML report export, log rotation,
   systemd user unit — see §2).
 - Phase 9 ✅ **final verification sweep passed 2026-12-17**:
@@ -85,7 +93,7 @@
 
 ```bash
 cd /home/user/Documents/game3/nachtklaue
-venv/bin/python -m pytest tests/ -q          # 68 tests, must pass before continuing
+venv/bin/python -m pytest tests/ -q          # 98 tests, must pass before continuing
 
 # Foreground (development):
 venv/bin/python -m app.run        # or ./scripts/start.sh

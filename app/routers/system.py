@@ -14,13 +14,16 @@ router = APIRouter(prefix="/api/system", tags=["system"])
 
 @router.get("/health")
 async def health():
+    # Dashboard-critical: use the fast, cached Ollama probe so a missing or
+    # wedged Ollama can never stall the first page load. The AI Command
+    # Center calls /api/ai/health for the detailed picture instead.
     from app.services import ollama
-    o = await ollama.health()
+    o = await ollama.probe()
     return {
         "status": "ok",
         "version": "1.0.0",
-        "ollama": {"running": o["running"], "version": o["version"],
-                   "model_count": len(o["models"]), "loaded": o["loaded"]},
+        "ollama": {"running": o["running"], "model_count": o["model_count"],
+                   "loaded": o["loaded"]},
     }
 
 

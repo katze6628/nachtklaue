@@ -27,6 +27,7 @@ const NAV = [
     { id: "forensics", ico: "⏱", label: "Digital Forensics" },
     { id: "packets", ico: "❑", label: "Packet Analyzer" },
     { id: "adversary", ico: "🐾", label: "Adversary Emulation" },
+    { id: "malwarelab", ico: "🕸", label: "Malware Lab (confined)" },
   ]},
   { group: "Lab & Ops", items: [
     { id: "vms", ico: "▣", label: "Virtual Machines" },
@@ -43,7 +44,8 @@ const TITLES = {
   websec: "Web Security", windows: "Windows Security", ad: "Active Directory",
   linux: "Linux Security", malware: "Malware Research", exploit: "Exploit Research",
   password: "Password Auditing", forensics: "Digital Forensics",
-  adversary: "Adversary Emulation", vms: "Virtual Machines",
+  adversary: "Adversary Emulation", malwarelab: "Malware Lab (Confined)",
+  vms: "Virtual Machines",
   tools: "Tool Manager", reports: "Reports", system: "System Monitor", settings: "Settings",
 };
 
@@ -121,33 +123,44 @@ async function viewOverview(el) {
   el.append(recent);
   recent.append(h("h2", {}, "Recent scan results"));
 
-  try {
-    const health = await get("/system/health");
+  // Each card updates independently: one slow or failing endpoint must
+  // never block the rest of the overview.
+  const safe = (p) => p.catch((e) => { console.warn("overview card:", e.message); return null; });
+  const [health, tasks, scope, tools, hw, scans] = await Promise.all([
+    safe(get("/system/health")),
+    safe(get("/tasks/status")),
+    safe(get("/system/scope")),
+    safe(get("/system/tools")),
+    safe(get("/system/hardware")),
+    safe(get("/network/scans?limit=8")),
+  ]);
+  if (health) {
     setStat("health", health.status === "ok" ? "OK" : "DEGRADED", health.version || "v1.0.0");
     setStat("ai", health.ollama?.running ? "RUNNING" : "DOWN",
       `${health.ollama?.model_count ?? 0} models`);
-    try {
-      const scope = await get("/system/scope");
-      setStat("scope", "ARMED", `${scope.allowed_cidrs.length} CIDR`);
-    } catch { setStat("scope", "ARMED", "lab scope"); }
-    try {
-      const tasks = await get("/tasks/status");
-      setStat("tasks", (tasks.control?.mode || tasks.mode || "—").toUpperCase(),
-        `in-flight ${tasks.in_flight ?? 0}`);
-    } catch { setStat("tasks", "—", ""); }
-    const tools = await get("/system/tools");
+  } else {
+    setStat("health", "ERROR", "backend unreachable");
+    setStat("ai", "—", "unknown");
+  }
+  if (scope) setStat("scope", "ARMED", `${scope.allowed_cidrs.length} CIDR`);
+  else setStat("scope", "ARMED", "lab scope");
+  if (tasks) setStat("tasks", (tasks.control?.mode || tasks.mode || "—").toUpperCase(),
+    `in-flight ${tasks.in_flight ?? 0}`);
+  else setStat("tasks", "—", "");
+  if (tools) {
     setStat("tools-inst", String(tools.installed), `${tools.total} tracked`);
     setStat("tools-tot", String(tools.total), "inventory");
-    const hw = await get("/system/hardware");
+  } else {
+    setStat("tools-inst", "—", "");
+    setStat("tools-tot", "—", "");
+  }
+  if (hw) {
     const g = hw.gpu || {};
     setStat("vram", g.vram_total_mb ? Math.round(g.vram_total_mb / 1024) + " GB" : "—",
       g.vram_used_mb ? Math.round(g.vram_used_mb / 1024) + " GB used" : (g.error || "idle"));
-    // recent scans
-    const scans = await get("/network/scans?limit=8");
-    renderScanList(recent, scans.scans);
-  } catch (e) {
-    setStat("health", "ERROR", e.message);
   }
+  // recent scans
+  renderScanList(recent, scans && scans.scans);
 }
 
 function statCard(label, value, key) {
@@ -296,6 +309,46 @@ function buildNav() {
   });
 }
 
+// Topbar pill: always shows a usable system+AI status, even when AI/Ollama
+// is down (in which case the dashboard remains fully functional for
+// non-AI modules).
+async function updateHealthPill() {
+  const el = document.getElementById("health-pill");
+  if (!el) return;
+  try {
+    const hlt = await get("/system/health", { timeoutMs: 8000 });
+    const o = hlt.ollama || {};
+    const dot = document.createElement("span");
+    dot.className = "dot " + (o.running ? "dot-ok" : "dot-warn");
+    el.innerHTML = "";
+    el.append(dot, document.createTextNode(
+      `sys ${hlt.status === "ok" ? "OK" : "DEGRADED"} · ai ${o.running ? "ONLINE" : "OFFLINE"}`));
+    el.title = `Ollama ${o.url || ""} — ${o.running ? `running, ${o.model_count ?? 0} models` : "unreachable; AI features degraded"}`;
+  } catch (e) {
+    const dot = document.createElement("span");
+    dot.className = "dot dot-err";
+    el.innerHTML = "";
+    el.append(dot, document.createTextNode("sys DOWN"));
+    el.title = `backend unreachable: ${e.message}`;
+  }
+}
+
+// Visible fallback if boot never completes (e.g. a later view error), so the
+// user is never stuck on a bare loading line.
+function bootFallback(err) {
+  const c = document.getElementById("content");
+  if (!c || !c.querySelector(".loading, .spinner")) return;
+  c.innerHTML = "";
+  c.append(h("div", { class: "panel" }, [
+    h("h2", {}, "Command centre initialisation failed"),
+    h("div", { class: "note" }, "The backend is reachable, but an initialisation step failed. " +
+      "Check the browser console (F12) and /api/system/health."),
+    h("pre", { class: "code" }, String(err && (err.message || err) || err)),
+    h("button", { class: "btn btn-primary", onclick: () => { try { navigate(current); } catch { /* noop */ } } },
+      "Retry"),
+  ]));
+}
+
 window.addEventListener("DOMContentLoaded", async () => {
   buildNav();
   wireControls();
@@ -310,5 +363,11 @@ window.addEventListener("DOMContentLoaded", async () => {
     }
   });
   // default landing
-  navigate("overview");
+  try {
+    navigate("overview");
+    updateHealthPill();
+  } catch (e) {
+    console.error("boot failed:", e);
+    bootFallback(e);
+  }
 });

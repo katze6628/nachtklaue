@@ -175,7 +175,12 @@ async def chat_stream(messages: list[dict], model: str = "", system: str = "",
 
 
 async def health() -> dict:
-    """Full Ollama health picture for the AI Command Center."""
+    """Full Ollama health picture for the AI Command Center.
+
+    This is the *uncached*, detailed probe. Dashboard-wide endpoints
+    (e.g. /api/system/health) must use :func:`probe` instead so a missing
+    or wedged Ollama can never stall the initial page load.
+    """
     running = await is_running()
     result: dict = {
         "running": running,
@@ -223,3 +228,50 @@ async def summarize(text: str, max_chars: int = 1500, model: str = "") -> str:
         return out["content"][:max_chars * 3]
     except OllamaError as exc:
         return f"[summarize failed: {exc}]"
+
+
+# ---------------------------------------------------------------------------
+# Fast, cached availability probe (dashboard-critical path)
+# ---------------------------------------------------------------------------
+_PROBE_TTL_S = 15.0          # refresh the probe at most every 15 s
+_PROBE_CAP_S = 3.0           # hard cap on the reachability check itself
+_ENRICH_CAP_S = 5.0          # hard cap on model/ps enrichment
+_probe_lock = asyncio.Lock()
+_probe_cache: dict = {"at": 0.0, "data": None}
+
+
+def _down_probe() -> dict:
+    return {"running": False, "version": None, "model_count": 0, "loaded": []}
+
+
+async def probe(force: bool = False) -> dict:
+    """Cached Ollama availability probe for dashboard endpoints.
+
+    Guarantees a response in well under a second when Ollama is up
+    (TTL cache) or a few seconds worst case when it is missing/wedged.
+    Never raises: any failure is reported as ``running: False`` so the
+    dashboard can show a useful "AI offline" status instead of hanging.
+    """
+    global _probe_cache
+    now = time.monotonic()
+    async with _probe_lock:
+        if (not force and _probe_cache["data"] is not None
+                and now - _probe_cache["at"] < _PROBE_TTL_S):
+            return _probe_cache["data"]
+        out = _down_probe()
+        try:
+            running = await asyncio.wait_for(is_running(), timeout=_PROBE_CAP_S)
+            if running:
+                out["running"] = True
+                try:
+                    models, loaded = await asyncio.wait_for(
+                        asyncio.gather(list_models(), ps_running()),
+                        timeout=_ENRICH_CAP_S)
+                    out["model_count"] = len(models)
+                    out["loaded"] = loaded
+                except (asyncio.TimeoutError, Exception):  # noqa: BLE001
+                    pass  # reachability is known; enrichment is best-effort
+        except (asyncio.TimeoutError, httpx.HTTPError, OSError, Exception):  # noqa: BLE001
+            pass
+        _probe_cache = {"at": time.monotonic(), "data": out}
+        return out

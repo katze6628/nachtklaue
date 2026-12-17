@@ -8,6 +8,34 @@
 ## [Unreleased / session] — 2026-12-17
 
 ### Added
+- **Malware Lab (module K) — confined, offline malware functionality.**
+  New module `app/modules/malware_lab.py` + `/api/malware-lab/*` routes + a
+  dedicated frontend page (`modules.js` `viewMalwareLab`, nav id
+  `malwarelab`). Implements five genuinely functional malware behaviours
+  operating **only on synthetic data inside `data/malware_lab/`** — never
+  the host, the network, or any third-party system (see each result's
+  `safety` block + `SAFETY` invariants: `local_only`, `offline_only`,
+  `no_third_party`, `synthetic_data_only`, `host_untouched`):
+    * **worm** — self-propagating replication over a virtual FS with
+      infection chain, growth curve, re-infection protection.
+    * **ransomware** — real AES-256-GCM encrypt→decrypt of synthetic victim
+      files with a per-file key (HMAC-SHA256); writes a note then DECRYPTS &
+      restores to prove reversibility. (Fixed a real bug: `n_files > 4`
+      collided on the repeating victim-name cycle → `FileNotFoundError`;
+      names are now unique per index.)
+    * **credsteal** — pattern-based credential harvesting (plaintext,
+      base64, hashes, secrets) over synthetic host stores, classified &
+      hash-truncated.
+    * **spyware** — keylogger/spyware with real keystroke buffering +
+      flush threshold, transcript reconstruction, batched exfil to a LOCAL
+      sandbox inbox (no network).
+    * **botnet** — HMAC-SHA256-framed C2 over **loopback 127.0.0.1**
+      (in-process bus fallback): register, heartbeat, command fan-out
+      (exec/scan/exfil/ddos-model/kill), report. (Fixed: `run()` did not
+      return the fanned-out `commands`, so `commands_fanned_out` was always
+      empty; now populated in both transports.)
+  25 dedicated tests in `tests/test_malware_lab.py` (unit + HTTP +
+  determinism + the two regression bugs above). Suite is now **98 passing**.
 - **GPU sysfs fallback (T-307):** `app/services/host.py` `_probe_gpu` now
   falls back to **pure amdgpu sysfs** (hwmon `temp1_input`,
   `gpu_busy_percent`, `mem_info_vram_*`, PCI-id → concrete SKU name) when

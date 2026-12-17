@@ -1,6 +1,8 @@
 """AI Command Center: Ollama health, model control, agent chat (roles)."""
 from __future__ import annotations
 
+import asyncio
+
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
@@ -25,7 +27,14 @@ class RoleBody(BaseModel):
 
 @router.get("/health")
 async def ai_health():
-    return await ollama.health()
+    # Time-bounded so a wedged Ollama can never hang this view; any
+    # failure degrades to an offline status instead of blocking the page.
+    try:
+        return await asyncio.wait_for(ollama.health(), timeout=10.0)
+    except asyncio.TimeoutError:
+        return {"running": False, "url": None, "version": None,
+                "models": [], "loaded": [], "default_model": "", "gpu": None,
+                "error": "Ollama health check timed out (10 s)"}
 
 
 @router.get("/models")

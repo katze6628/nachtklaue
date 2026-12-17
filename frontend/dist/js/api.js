@@ -3,12 +3,28 @@
 
 const API = (path) => "/api" + path;
 
+// Default request timeout so a wedged/slow backend can never leave the
+// UI on an indeterminate "loading…" state. Long-running operations
+// (scans, analysis, chat) may pass a larger `opts.timeoutMs`.
+const DEFAULT_TIMEOUT_MS = 30000;
+
 async function request(path, opts = {}) {
-  const res = await fetch(API(path), {
-    headers: opts.body ? { "Content-Type": "application/json" } : undefined,
-    ...opts,
-    body: opts.body ? JSON.stringify(opts.body) : undefined,
-  });
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), opts.timeoutMs ?? DEFAULT_TIMEOUT_MS);
+  let res;
+  try {
+    res = await fetch(API(path), {
+      headers: opts.body ? { "Content-Type": "application/json" } : undefined,
+      signal: ctrl.signal,
+      ...opts,
+      body: opts.body ? JSON.stringify(opts.body) : undefined,
+    });
+  } catch (e) {
+    if (e.name === "AbortError") throw new Error(`request timed out after ${opts.timeoutMs ?? DEFAULT_TIMEOUT_MS} ms`);
+    throw new Error(`network error: ${e.message || e}`);
+  } finally {
+    clearTimeout(t);
+  }
   if (!res.ok) {
     let detail = res.status + " " + res.statusText;
     try {
@@ -21,9 +37,13 @@ async function request(path, opts = {}) {
   return ct.includes("application/json") ? res.json() : res.text();
 }
 
-const get = (path) => request(path);
-const post = (path, body) => request(path, { method: "POST", body: body || {} });
-const put = (path, body) => request(path, { method: "PUT", body: body || {} });
+// Exported so app.js / modules.js can import them as ES module bindings.
+// NOTE: these were plain consts before 2026-12-17, which broke the module
+// link ("does not provide an export named 'get'") and left the dashboard
+// stuck on the static "Initialising command centre…" screen.
+export const get = (path) => request(path);
+export const post = (path, body) => request(path, { method: "POST", body: body || {} });
+export const put = (path, body) => request(path, { method: "PUT", body: body || {} });
 
 // ---- WebSocket: live hardware + task updates ---------------------------
 let ws = null;

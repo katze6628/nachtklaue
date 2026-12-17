@@ -930,6 +930,111 @@ async function viewSettings(el) {
 registerView("settings", viewSettings);
 
 // ===========================================================================
+// MALWARE LAB — confined, offline malware functionality (synthetic only)
+// ===========================================================================
+async function viewMalwareLab(el) {
+  head(el, "Malware Lab (Confined)");
+  el.append(h("div", { class: "note" },
+    "Genuinely functional malware behaviours — self-propagating worm, ransomware " +
+    "(reversible AES-256-GCM), credential theft, keylogger/spyware and a botnet C2 — " +
+    "operating STRICTLY on synthetic data inside the sandbox. Nothing touches the host, " +
+    "the network or any third-party system; the botnet C2 binds to loopback only."));
+
+  // capabilities + safety
+  const capPanel = h("div", { class: "panel" });
+  el.append(capPanel);
+  let caps = [];
+  let safety = {};
+  try {
+    const r = await get("/malware-lab/capabilities");
+    caps = Array.isArray(r.capabilities) ? r.capabilities : [];
+    safety = r.safety || {};
+    capPanel.append(h("h2", {}, "Capabilities"),
+      caps.length ? h("table", {}, [
+        h("tr", {}, [h("th", {}, "Key"), h("th", {}, "Name"), h("th", {}, "Summary")]),
+        ...caps.map((c) => h("tr", {}, [
+          h("td", { class: "mono" }, c.key), h("td", {}, c.name), h("td", {}, c.summary)]))
+      ]) : h("div", { class: "empty" }, "no capabilities"));
+    capPanel.append(h("div", { class: "note", style: "margin-top:10px" },
+      "Safety invariants: " + Object.entries(safety).map(([k, v]) => `${k}=${v}`).join("  ·  ")));
+  } catch (e) { capPanel.append(h("div", { class: "empty" }, e.message)); }
+
+  // run form
+  const form = h("div", { class: "panel" });
+  el.append(form);
+  form.append(h("h2", {}, "Run capability"));
+  form.append(
+    h("label", {}, "Capability"),
+    h("select", { id: "ml-kind" },
+      [...caps.map((c) => c.key), "all"].map((k) => h("option", {}, k))),
+    h("label", {}, "Seed (optional)"),
+    h("input", { id: "ml-seed", type: "number", placeholder: "e.g. 42" }),
+    h("div", { style: "margin-top:10px" }, [
+      h("button", { class: "btn btn-primary", onclick: doRun }, "Run (confined, offline)"),
+    ]));
+  const out = h("div", { class: "panel" });
+  el.append(out);
+
+  async function doRun() {
+    const kind = document.getElementById("ml-kind").value || "all";
+    const seedRaw = document.getElementById("ml-seed").value.trim();
+    out.innerHTML = "";
+    out.append(h("div", { class: "empty" }, "running " + kind + " in the sandbox …"));
+    try {
+      const body = { kind };
+      if (seedRaw !== "") body.seed = parseInt(seedRaw, 10);
+      const r = await post("/malware-lab/run", body);
+      out.innerHTML = "";
+      const cap = r.capability || kind;
+      out.append(h("h2", {}, `Result — ${cap}`));
+      if (r.safety) {
+        out.append(h("div", { class: "note" },
+          "Confined: " + Object.entries(r.safety).map(([k, v]) => `${k}=${v}`).join("  ·  ")));
+      }
+      out.append(pre(r));
+      const sid = r.scan_id;
+      if (sid) toast(`run recorded (${cap})`, "ok");
+      loadRuns();
+    } catch (e) {
+      out.innerHTML = "";
+      out.append(h("div", { class: "empty" }, "run: " + e.message));
+    }
+  }
+
+  // run history
+  const histPanel = h("div", { class: "panel" });
+  el.append(histPanel);
+  histPanel.append(h("h2", {}, "Run history"));
+  const histBox = h("div");
+  histPanel.append(histBox);
+  async function loadRuns() {
+    histBox.innerHTML = "";
+    try {
+      const { runs } = await get("/malware-lab/runs?limit=15");
+      if (!runs.length) { histBox.append(h("div", { class: "empty" }, "no runs yet")); return; }
+      const rows = runs.map((r) => {
+        const d = r.data || {};
+        const key = (r.kind || "").replace("malware_lab_", "") || "—";
+        const metric = (d.nodes_infected != null ? `nodes ${d.nodes_infected}`
+          : d.files_encrypted != null ? `files ${d.files_encrypted}`
+          : d.credentials_harvested != null ? `creds ${d.credentials_harvested}`
+          : d.total_keys != null ? `keys ${d.total_keys}`
+          : d.bots_connected != null ? `bots ${d.bots_connected}` : "—");
+        return h("tr", {}, [
+          h("td", { class: "mono" }, (r.started_at || "").slice(5, 19)),
+          h("td", { class: "mono" }, key),
+          h("td", { class: "mono" }, metric),
+          h("td", {}, statusBadge(r.status)),
+        ]);
+      });
+      histBox.append(table(["Started", "Kind", "Metric", "Status"], rows));
+    } catch { /* none yet */ }
+  }
+  loadRuns();
+}
+registerView("malwarelab", viewMalwareLab);
+
+// ===========================================================================
 // register core views
 // ===========================================================================
 registerView("ai", viewAI);

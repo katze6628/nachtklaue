@@ -31,7 +31,7 @@ from app.routers import system as system_router
 from app.routers import tasks as tasks_router
 from app.services.scope import check_scope, ScopeViolation
 from app.modules import (
-    adversary, exploit, forensics, linuxsec, malware,
+    adversary, exploit, forensics, linuxsec, malware, malware_lab,
     network, packets, password, vuln, websec, windows,
 )
 from app import vm
@@ -124,7 +124,7 @@ app.add_middleware(
 # Register all security-module handlers with the task engine
 # ---------------------------------------------------------------------------
 for _mod in (network, vuln, websec, windows, linuxsec, malware,
-             exploit, password, forensics, adversary):
+             malware_lab, exploit, password, forensics, adversary):
     engine.register_handler(_mod.MODULE, _mod._handler)
 
 
@@ -390,6 +390,68 @@ async def mw_analyses(limit: int = 25):
 
 
 app.include_router(mw_router)
+
+
+# ---------------------------------------------------------------------------
+# Malware lab — confined, offline malware functionality (synthetic)
+# ---------------------------------------------------------------------------
+mlab_router = APIRouter(prefix="/api/malware-lab", tags=["malware-lab"])
+
+
+class MlabRunBody(BaseModel):
+    kind: str = Field(default="all", min_length=2, max_length=20)
+    n_hosts: int | None = Field(default=None, ge=1, le=32)
+    n_nodes: int | None = Field(default=None, ge=2, le=64)
+    n_files: int | None = Field(default=None, ge=1, le=64)
+    n_bots: int | None = Field(default=None, ge=1, le=32)
+    max_generations: int | None = Field(default=None, ge=1, le=16)
+    decrypt_after: bool = True
+    use_loopback: bool = True
+    seed: int | None = None
+
+
+@mlab_router.get("/readiness")
+async def mlab_readiness():
+    return malware_lab.readiness()
+
+
+@mlab_router.get("/capabilities")
+async def mlab_capabilities():
+    return {"capabilities": malware_lab.list_capabilities(), "safety": malware_lab.SAFETY}
+
+
+@mlab_router.post("/run")
+async def mlab_run(body: MlabRunBody):
+    """Execute one capability (or 'all') — fully confined to the sandbox.
+
+    These are genuinely functional malware behaviours operating on synthetic
+    data only. Nothing touches the host or a third-party system; the botnet
+    C2 binds to loopback. See each result's `safety` block for the invariants.
+    """
+    kwargs = {k: getattr(body, k) for k in
+              ("n_hosts", "n_nodes", "n_files", "n_bots", "max_generations",
+               "decrypt_after", "use_loopback", "seed")
+              if getattr(body, k) is not None}
+    try:
+        return await malware_lab.run_async(body.kind.lower(), **kwargs)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@mlab_router.get("/runs")
+async def mlab_runs(kind: str = "all", limit: int = 25):
+    """List recorded lab runs (all malware-lab kinds)."""
+    from sqlalchemy import select
+    kinds = ("malware_lab_worm", "malware_lab_ransomware", "malware_lab_credsteal",
+             "malware_lab_spyware", "malware_lab_botnet")
+    async with SessionLocal() as s:
+        res = await s.execute(
+            select(ScanResult).where(ScanResult.kind.in_(kinds))
+            .order_by(ScanResult.id.desc()).limit(limit))
+        return {"runs": [r.to_dict() for r in res.scalars().all()]}
+
+
+app.include_router(mlab_router)
 
 
 # ---------------------------------------------------------------------------
