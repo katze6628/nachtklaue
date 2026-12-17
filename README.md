@@ -19,14 +19,15 @@ Honest status (details in [`DEVELOPMENT_STATUS.md`](DEVELOPMENT_STATUS.md)):
 
 | Area | Status |
 |---|---|
-| Backend (FastAPI, 16 API prefixes), SQLite persistence, task engine | ✅ working, 68 automated tests + 40/40 endpoint sweep |
-| Frontend dashboard (20 views, vanilla ES modules, no build step) | ✅ working |
+| Backend (FastAPI, 18 API prefixes), SQLite persistence, task engine | ✅ working, 135 automated tests + 44/44 endpoint sweep |
+| Frontend dashboard (23 views, vanilla ES modules, no build step) | ✅ working |
 | Ollama integration (model auto-detect, streaming, 6 agent roles) | ✅ working |
 | Hardware monitoring (CPU/RAM/swap/disk + AMD GPU via rocm-smi **or** pure sysfs fallback) | ✅ working, live-verified |
 | Linux security audit (sshd, SUID/SGID, kernel, accounts, **package-vulnerability audit** with CVE enrichment) | ✅ working, read-only, no root |
 | Password auditing (hash identification, entropy, offline crack with bundled synthetic wordlist) | ✅ working (hashcat/john tool-gated for GPU) |
 | Network recon, web security, forensics timelines, adversary emulation (ATT&CK) | ✅ frameworks working; external tools tool-gated |
 | Virtualization management (KVM/QEMU profiles, isolation, RAM guards) | ✅ implemented; starting VMs needs host-admin steps (below) |
+| Malicious Code — OFFENSIVE (own-risk) | ✅ 29 genuinely functional capabilities, scope-gated: public ones `403` until PUBLIC mode is on, and they send no packet until then |
 
 Tool-gated capabilities (nmap, hashcat, Ghidra, YARA, TSK, Impacket, …)
 report `installed: false` in the Tool Manager until you install them —
@@ -78,8 +79,8 @@ Ollama via `host-gateway`. The native install above is the primary path.
 ## Verify
 
 ```bash
-venv/bin/python -m pytest tests/ -q          # 68 tests
-venv/bin/python scripts/verify_sweep.py      # exercises all 40 endpoints
+venv/bin/python -m pytest tests/ -q          # 135 tests
+venv/bin/python scripts/verify_sweep.py      # exercises all 44 endpoints
 ```
 
 Exit code 0 on both means the platform is healthy.
@@ -98,6 +99,30 @@ Exit code 0 on both means the platform is healthy.
   never the host.
 - **Localhost binding** is the default; public exposure is deliberately
   not a feature.
+- **Public mode is OFF by default** and hidden under *Settings → Risky
+  options*. Enabling it is a **deliberate, consented, rate-gated** action,
+  never a silent toggle: the operator must (1) read a versioned disclaimer,
+  (2) type an exact attestation phrase, (3) wait a **1-minute server-side
+  cooldown**, then (4) activate. The cooldown and the attestation are
+  enforced **server-side** (a forged or early request is `403`); bypassing
+  the UI cannot bypass the gate. While active, every network tool's scope
+  gate also accepts **public targets** (public IPv4, resolvable hostnames,
+  and the `*.onion`/`*.top`/`*.dev`/`*.test`/`*.local`/`*.internal` lab
+  domains) so the same tools can aim at the wider web instead of only the
+  local network. Audits and malware-lab behaviour are **unchanged** (still
+  read-only / local-only); the backend still binds `127.0.0.1`; and every
+  run is logged with target + timestamp. **Use at your own risk** — while
+  active, real packets from your host may reach third parties. Disabling
+  public mode restores the lab-only scope gate immediately.
+- **Malicious Code — OFFENSIVE is double-gated.** Its 29 capabilities run
+  under (1) a module consent gate (attest phrase → one-shot token → 15 s
+  cooldown → one-shot run; forged/replayed = `403`) and (2) the scope gate
+  above. Local/in-process/loopback capabilities run on synthetic or
+  in-project data; the four **public** capabilities (public-target probe,
+  live path-trav + SQLi, bounded UDP flood, public phishing) are rejected
+  with `403 ScopeViolation` **before any network I/O** until public mode is
+  on — so "test only locally, never on public institutions" is the enforced
+  default.
 
 ## Enabling VMs (host-admin, one-time, needs sudo)
 

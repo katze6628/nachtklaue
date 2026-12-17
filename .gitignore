@@ -29,3 +29,4 @@ captures/*
 .idea/
 # frontend build artifacts (if a build is ever added)
 node_modules/
+dlptest-custom-seed*.json

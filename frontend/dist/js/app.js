@@ -29,6 +29,7 @@ const NAV = [
     { id: "adversary", ico: "🐾", label: "Adversary Emulation" },
     { id: "malwarelab", ico: "🕸", label: "Malware Lab (confined)" },
     { id: "malwarelabrw", ico: "☢", label: "Malware Lab · REAL-WORLD" },
+    { id: "maliciouscode", ico: "☠", label: "Malicious Code · OFFENSIVE" },
   ]},
   { group: "Lab & Ops", items: [
     { id: "vms", ico: "▣", label: "Virtual Machines" },
@@ -47,6 +48,7 @@ const TITLES = {
   password: "Password Auditing", forensics: "Digital Forensics",
   adversary: "Adversary Emulation", malwarelab: "Malware Lab (Confined)",
   malwarelabrw: "Malware Lab — REAL-WORLD (own risk)",
+  maliciouscode: "Malicious Code — Offensive (own risk)",
   vms: "Virtual Machines",
   tools: "Tool Manager", reports: "Reports", system: "System Monitor", settings: "Settings",
 };
@@ -144,7 +146,9 @@ async function viewOverview(el) {
     setStat("health", "ERROR", "backend unreachable");
     setStat("ai", "—", "unknown");
   }
-  if (scope) setStat("scope", "ARMED", `${scope.allowed_cidrs.length} CIDR`);
+  if (scope) setStat("scope",
+    scope.public_mode ? "PUBLIC ⚠" : "ARMED",
+    scope.public_mode ? "gate LIFTED — open internet" : `${scope.allowed_cidrs.length} CIDR`);
   else setStat("scope", "ARMED", "lab scope");
   if (tasks) setStat("tasks", (tasks.control?.mode || tasks.mode || "—").toUpperCase(),
     `in-flight ${tasks.in_flight ?? 0}`);
@@ -363,6 +367,12 @@ window.addEventListener("DOMContentLoaded", async () => {
           g.vram_used_mb ? Math.round(g.vram_used_mb / 1024) + " GB used" : "idle");
       }
     }
+  });
+  // live public-mode state changes (activated/deactivated in another client)
+  onWs("public_mode", (msg) => {
+    if (msg.active) toast("Public Hacking Mode is now ACTIVE — scope gate lifted", "err");
+    else toast("Public Hacking Mode deactivated — scope gate restored", "ok");
+    if (current === "overview") navigate("overview");
   });
   // default landing
   try {

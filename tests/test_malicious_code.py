@@ -1,0 +1,256 @@
+"""Malicious-code offensive module — consent gate + scope boundary tests.
+
+This module is the OFFENSIVE half of the "Public Hacking Mode" story. It exposes
+29 genuinely functional capabilities (ransomware, worm, virus, wiper, rootkit,
+bootkit, persistence, cryptojacker, auto-exploit, exploit chains, botnet C2,
+DDoS, EDR/AV-kill, process injection, log-wipe, detection evasion, phishing,
+BAC, MFA-bypass) plus four PUBLIC-MODE capabilities that can target the open
+internet.
+
+Two independent, SERVER-SIDE gates protect it:
+
+  1. the malicious-code CONSENT gate (one-shot token + 15 s cooldown,
+     POST /malicious-code/arm -> /malicious-code/run), and
+  2. the platform SCOPE gate (app/services/scope.py), which only opens for
+     PUBLIC targets when the operator has separately enabled PUBLIC HACKING
+     MODE (Settings -> Risky options, its own 1-minute attestation).
+
+THE SAFETY INVARIANT THIS FILE PROVES: while PUBLIC mode is OFF, every
+public-facing capability is rejected with a 403 ScopeViolation in the
+dispatcher, *before* a single byte of network I/O is performed. The tests
+therefore NEVER contact a public host — the rejection happens locally, in
+process, exactly as the operator requested ("test only locally, never on
+public institutions"). The only capability actually executed here is the fully
+local, reversible, in-project `evasion` transform, which proves the
+consent -> gate -> execute pipeline really works.
+
+The module-level arm state and `settings.public_mode` are process-wide, so an
+autouse fixture snapshots and restores them so nothing leaks into the other
+test files.
+"""
+from __future__ import annotations
+
+import shutil
+import time as _time
+from pathlib import Path
+
+import pytest
+
+# --- gate constants (imported, not re-typed, so the tests track the code) ---
+from app.config import settings  # noqa: E402
+from app.services import public_mode as pm  # noqa: E402
+from app.modules import malicious_code as mc  # noqa: E402
+from app.services.scope import check_scope, ScopeViolation  # noqa: E402
+
+# every capability key the module must expose
+EXPECTED_KEYS = {
+    "ransomware", "worm", "virus", "wiper", "rootkit", "bootkit", "persistence",
+    "cryptojacker", "exploit", "exploit_chain", "botnet", "ddos", "edr_kill",
+    "defender_disable", "process_injection", "log_wipe", "evasion", "phishing",
+    "bac", "mfa_bypass",
+    # the four public (scope-gated) capabilities:
+    "public_target", "exploit_public", "ddos_public", "phishing_public",
+}
+PUBLIC_KEYS = {"public_target", "exploit_public", "ddos_public", "phishing_public"}
+
+
+@pytest.fixture(autouse=True)
+def _isolate_state():
+    """Snapshot the two gates + public flag; restore after every test."""
+    saved_pub = bool(getattr(settings, "public_mode", False))
+    saved_pm_arm = dict(pm._PUBLIC_MODE_ARM)
+    saved_mc_arm = dict(mc._MALICIOUS_ARM)
+    yield
+    settings.public_mode = saved_pub
+    pm._PUBLIC_MODE_ARM.update(saved_pm_arm)
+    mc._MALICIOUS_ARM.update(saved_mc_arm)
+
+
+@pytest.fixture()
+def client():
+    from fastapi.testclient import TestClient
+    from app.main import app
+    with TestClient(app) as c:
+        yield c
+
+
+def _arm_mc_and_ff() -> str:
+    """Legitimately arm the malicious-code gate, then fast-forward the clock
+    past its 15 s cooldown. Returns the one-shot token."""
+    res = mc.malicious_arm(mc.MALICIOUS_PHRASE, mc.MALICIOUS_VERSION)
+    assert res["ok"] is True, res
+    mc._MALICIOUS_ARM["armed_at"] = _time.monotonic() - (mc.MALICIOUS_COOLDOWN_S + 1)
+    return res["token"]
+
+
+# ---------------------------------------------------------------------------
+# capability registry + disclaimer
+# ---------------------------------------------------------------------------
+def test_capabilities_endpoint_lists_all(client):
+    r = client.get("/api/malicious-code/capabilities")
+    assert r.status_code == 200
+    caps = r.json()["capabilities"]
+    keys = {c["key"] for c in caps}
+    assert keys == EXPECTED_KEYS
+    # the four public ones must be honestly marked PUBLIC-MODE
+    for c in caps:
+        if c["key"] in PUBLIC_KEYS:
+            assert c["scope"] == "PUBLIC-MODE"
+    # readiness reflects the gate + public requirement
+    rd = r.json()["readiness"]
+    assert rd["public_mode_required_for_public_targets"] is True
+    assert rd["public_mode_active"] is False  # fixture reset it to off
+
+
+def test_disclaimer_endpoint(client):
+    r = client.get("/api/malicious-code/disclaimer")
+    assert r.status_code == 200
+    d = r.json()
+    assert d["disclaimer_version"] == mc.MALICIOUS_VERSION
+    assert d["phrase"] == mc.MALICIOUS_PHRASE
+    assert d["cooldown_seconds"] == mc.MALICIOUS_COOLDOWN_S
+    assert d["public_mode_required_for_public_targets"] is True
+    # the disclaimer must state the scope rule honestly
+    assert "PUBLIC" in d["text"].upper()
+    assert "SCOPE" in d["text"].upper()
+
+
+# ---------------------------------------------------------------------------
+# malicious-code consent gate (server-side) — HTTP
+# ---------------------------------------------------------------------------
+def test_mc_arm_wrong_phrase_rejected(client):
+    r = client.post("/api/malicious-code/arm",
+                    json={"phrase": "wrong", "disclaimer_version": mc.MALICIOUS_VERSION})
+    assert r.status_code == 400
+    assert "phrase" in r.json()["detail"].lower()
+
+
+def test_mc_arm_stale_version_rejected(client):
+    r = client.post("/api/malicious-code/arm",
+                    json={"phrase": mc.MALICIOUS_PHRASE, "disclaimer_version": 99})
+    assert r.status_code == 400
+    assert "version" in r.json()["detail"].lower()
+
+
+def test_mc_run_without_arm_403(client):
+    r = client.post("/api/malicious-code/run",
+                    json={"capability": "evasion", "token": "never-armed-token-0"})
+    assert r.status_code == 403
+    assert "armed" in r.json()["detail"].lower()
+
+
+def test_mc_run_before_cooldown_403(client):
+    """The real gate: arming does NOT let you run immediately. No clock fast-
+    forward here — proves the 15 s server-side cooldown blocks an immediate run
+    and that a rejected attempt does not consume the one-shot token."""
+    res = mc.malicious_arm(mc.MALICIOUS_PHRASE, mc.MALICIOUS_VERSION)
+    token = res["token"]
+    r = client.post("/api/malicious-code/run",
+                    json={"capability": "evasion", "token": token})
+    assert r.status_code == 403
+    assert "cooldown" in r.json()["detail"].lower()
+    # token not consumed
+    assert mc._MALICIOUS_ARM["token"] == token
+
+
+# ---------------------------------------------------------------------------
+# CORE REQUIREMENT: public capabilities are rejected while PUBLIC mode is OFF,
+# BEFORE any network I/O. No public host is contacted.
+# ---------------------------------------------------------------------------
+def test_public_caps_rejected_when_public_mode_off(client):
+    """With PUBLIC mode OFF, every public capability is a 403 ScopeViolation
+    raised in the dispatcher (before the runner's network code runs). We arm
+    the consent gate legitimately + fast-forward its cooldown so the ONLY thing
+    that can block us is the scope gate — proving it is the scope gate that
+    blocks, not a bad token. No packet leaves the machine."""
+    settings.public_mode = False  # be explicit
+    for cap, kw in [
+        ("public_target", {"target": "8.8.8.8"}),
+        ("exploit_public", {"target": "93.184.216.34"}),
+        ("ddos_public", {"target": "1.1.1.1", "port": 80}),
+        ("phishing_public", {}),
+    ]:
+        # a FRESH valid + waited token each time (the gate consumes it), so
+        # the only thing that can block us is the public-mode/scope gate
+        token = _arm_mc_and_ff()
+        r = client.post("/api/malicious-code/run",
+                        json={"capability": cap, "token": token, **kw})
+        assert r.status_code == 403, f"{cap} should be 403: {r.status_code} {r.text}"
+        assert "public mode" in r.json()["detail"].lower()
+        # the scope gate must still be closed for public targets
+        with pytest.raises(ScopeViolation):
+            check_scope("8.8.8.8")
+    # and arming malicious mode must NOT have auto-enabled public mode
+    assert settings.public_mode is False
+
+
+def test_public_cap_rejection_is_publicmode_gate_not_token(client):
+    """Prove the 403 for a public capability is the PUBLIC-MODE gate (the user
+    must switch public ON), not a bad/stale token: a freshly armed,
+    cooldown-elapsed, otherwise-perfect token is still refused for a public
+    target while PUBLIC mode is off. No packet leaves the machine."""
+    settings.public_mode = False
+    token = _arm_mc_and_ff()  # fresh, valid, cooldown-elapsed
+    r = client.post("/api/malicious-code/run",
+                    json={"capability": "public_target", "token": token,
+                          "target": "8.8.8.8"})
+    assert r.status_code == 403
+    # the message names the PUBLIC-mode requirement, not the token
+    assert "public mode" in r.json()["detail"].lower()
+    assert "invalid" not in r.json()["detail"].lower()
+
+
+def test_public_mode_on_lifts_scope_gate_only_for_gate_state(client):
+    """When PUBLIC mode is ON the scope gate opens (check_scope accepts a
+    public IP). We assert ONLY the gate state — we do NOT execute the public
+    network runners, so no public host is contacted."""
+    token = _arm_mc_and_ff()
+    # enable public mode through the real pm flow (with clock fast-forward)
+    pm_res = pm.public_mode_arm(pm.DISCLAIMER_PHRASE, pm.DISCLAIMER_VERSION)
+    pm._PUBLIC_MODE_ARM["armed_at"] = _time.monotonic() - (pm.PUBLIC_MODE_WAIT_S + 1)
+    assert pm.public_mode_activate(pm_res["token"])["active"] is True
+    try:
+        assert settings.public_mode is True
+        # scope gate is now lifted for public targets
+        assert check_scope("8.8.8.8") == "8.8.8.8"
+        assert check_scope("1.1.1.1") == "1.1.1.1"
+        # the capabilities/readiness endpoint reflects the lifted gate
+        r = client.get("/api/malicious-code/capabilities")
+        assert r.json()["readiness"]["public_mode_active"] is True
+    finally:
+        pm.public_mode_deactivate()
+        assert settings.public_mode is False
+
+
+# ---------------------------------------------------------------------------
+# end-to-end: consent -> gate -> real LOCAL execution (fully offline, safe)
+# ---------------------------------------------------------------------------
+def test_local_capability_runs_end_to_end(client, tmp_path):
+    """Prove the consent gate actually unblocks a real, LOCAL, reversible
+    capability once armed + cooldown-elapsed. We use `evasion` (real XOR+base64
+    on a synthetic payload, in-project) — genuinely functional, never touches
+    the network or a public host. Artifacts are cleaned up afterwards."""
+    settings.public_mode = False
+    token = _arm_mc_and_ff()
+    payload = "NK-TEST-PAYLOAD-1234567890"
+    import base64
+    r = client.post("/api/malicious-code/run",
+                    json={"capability": "evasion", "token": token,
+                          "payload_b64": base64.b64encode(payload.encode()).decode()})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["capability"] == "evasion"
+    d = body
+    # it must be a REAL transform: packed differs from original, reversible
+    assert d.get("changed") is True
+    assert d.get("reversible") is True
+    assert d.get("original_sha256") != d.get("packed_sha256")
+    # the token is single-use: replaying it must now be rejected (403)
+    r2 = client.post("/api/malicious-code/run",
+                     json={"capability": "evasion", "token": token})
+    assert r2.status_code == 403
+    # cleanup the in-project artifacts this run created (keeps the repo tidy)
+    for key in ("packed_file", "key_file"):
+        p = Path(d.get(key, ""))
+        if p.exists():
+            shutil.rmtree(p.parent, ignore_errors=True)

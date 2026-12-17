@@ -525,6 +525,126 @@ app.include_router(mlab_router)
 
 
 # ---------------------------------------------------------------------------
+# Malicious code — genuinely offensive behaviours (own risk)
+#
+# Real, functional implementations (real AES-256-GCM encryption, real file
+# replication, real PE surgery, real loopback C2 / phishing, real in-process
+# exploitation, …). Default scope is local / in-process / loopback. Public
+# (internet-facing) capabilities exist but are DOUBLE-gated: the consent gate
+# below PLUS the platform PUBLIC HACKING MODE (scope gate). Public targets
+# otherwise raise ScopeViolation -> 403. Consent is enforced SERVER-SIDE:
+#   GET  /malicious-code/disclaimer  -> exact text + version + phrase + wait
+#   POST /malicious-code/arm         -> attest the phrase -> one-shot token
+#   POST /malicious-code/run         -> needs the token AND the cooldown to
+#                                   have elapsed; token is then consumed.
+# A forged/replayed request that skips the attestation or the wait is 403.
+# ---------------------------------------------------------------------------
+import importlib as _importlib
+_mc = _importlib.import_module("app.modules.malicious_code")
+mcode_router = APIRouter(prefix="/api/malicious-code", tags=["malicious-code"])
+
+
+class McDisclaimerBody(BaseModel):
+    pass
+
+
+class McArmBody(BaseModel):
+    phrase: str = Field(min_length=2, max_length=200)
+    disclaimer_version: int = Field(default=1, ge=1)
+
+
+class McRunBody(BaseModel):
+    capability: str = Field(min_length=2, max_length=40)
+    token: str = Field(min_length=8, max_length=64)
+    # generic knobs — forwarded only when each runner accepts them
+    target: str | None = Field(default=None, min_length=2, max_length=300)
+    target_dir: str | None = Field(default=None, min_length=2, max_length=500)
+    target_file: str | None = Field(default=None, min_length=2, max_length=500)
+    exploit: str | None = Field(default=None, min_length=2, max_length=40)
+    service: str | None = Field(default=None, min_length=2, max_length=40)
+    port: int | None = Field(default=None, ge=1, le=65535)
+    n_files: int | None = Field(default=None, ge=1, le=64)
+    n_nodes: int | None = Field(default=None, ge=2, le=32)
+    n_bots: int | None = Field(default=None, ge=1, le=16)
+    n_cycles: int | None = Field(default=None, ge=1, le=16)
+    n_extra: int | None = Field(default=None, ge=0, le=16)
+    n_messages: int | None = Field(default=None, ge=1, le=32)
+    max_generations: int | None = Field(default=None, ge=1, le=16)
+    duration_s: float | None = Field(default=None, ge=0.1, le=30.0)
+    rps: int | None = Field(default=None, ge=1, le=200000)
+    restore: bool | None = None
+    dry_run: bool | None = None
+    create_disk: bool | None = None
+    payload_b64: str | None = Field(default=None, max_length=2000)
+
+
+@mcode_router.get("/disclaimer")
+async def mc_disclaimer():
+    """Exact consent text + version + attestation phrase + cooldown (step 1)."""
+    return _mc.malicious_disclaimer()
+
+
+@mcode_router.get("/capabilities")
+async def mc_capabilities():
+    """Menu of offensive capabilities (local + public) and their scopes."""
+    return {"capabilities": _mc.list_capabilities(),
+            "readiness": _mc.readiness()}
+
+
+@mcode_router.post("/arm")
+async def mc_arm(body: McArmBody):
+    """Arm the offensive module after attestation (server-side gate, step 2)."""
+    res = _mc.malicious_arm(body.phrase, body.disclaimer_version)
+    if not res.get("ok"):
+        raise HTTPException(400, res.get("error", "arming failed"))
+    return res
+
+
+@mcode_router.post("/run")
+async def mc_run(body: McRunBody):
+    """Execute one offensive capability under the server-side consent gate.
+
+    Requires the valid one-shot arm token AND that the cooldown has elapsed
+    (a real countdown); the token is then consumed. Public capabilities
+    additionally require the platform PUBLIC HACKING MODE (scope gate); public
+    targets otherwise raise ScopeViolation -> 403.
+    """
+    kw = {k: getattr(body, k) for k in
+          ("target", "target_dir", "target_file", "exploit", "service", "port",
+           "n_files", "n_nodes", "n_bots", "n_cycles", "n_extra", "n_messages",
+           "max_generations", "duration_s", "rps", "restore", "dry_run",
+           "create_disk", "payload_b64")
+          if getattr(body, k) is not None}
+    try:
+        # SERVER-SIDE consent gate: verify the one-shot arm token, enforce the
+        # cooldown, and consume the token (cannot be replayed). Without a valid
+        # token the run is rejected before any capability code runs.
+        _mc.malicious_gate_enforce(body.token)
+        return await _mc.run_async(body.capability.lower(), **kw)
+    except PermissionError as exc:
+        raise HTTPException(403, str(exc))
+    except ScopeViolation as exc:
+        raise HTTPException(403, str(exc))
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@mcode_router.get("/runs")
+async def mc_runs(limit: int = 25):
+    """List recorded offensive runs (all malicious-code kinds)."""
+    from sqlalchemy import select
+    kinds = tuple("mc_" + c["key"] for c in _mc.list_capabilities())
+    async with SessionLocal() as s:
+        res = await s.execute(
+            select(ScanResult).where(ScanResult.kind.in_(kinds))
+            .order_by(ScanResult.id.desc()).limit(limit))
+        return {"runs": [r.to_dict() for r in res.scalars().all()]}
+
+
+app.include_router(mcode_router)
+
+
+# ---------------------------------------------------------------------------
 # Exploit research
 # ---------------------------------------------------------------------------
 ex_router = APIRouter(prefix="/api/exploit", tags=["exploit"])

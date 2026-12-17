@@ -1,6 +1,10 @@
 // NACHTKLAUE — security-module + AI + task views
 import {
   get, post, put, h, toast, statusBadge, severityBadge, fmtBytes, registerView,
+  getPublicModeStatus, getPublicModeDisclaimer, armPublicMode,
+  activatePublicMode, deactivatePublicMode,
+  getMaliciousDisclaimer, getMaliciousCapabilities, armMalicious,
+  runMalicious, getMaliciousRuns,
 } from "./api.js";
 
 // ===========================================================================
@@ -926,6 +930,123 @@ async function viewSettings(el) {
     try { await put("/system/settings", body); toast("settings saved (restart to fully apply)", "ok"); }
     catch (e) { toast("save: " + e.message, "err"); }
   }
+
+  // =========================================================================
+  // RISKY OPTIONS (hidden by default — collapsed section at the bottom)
+  // =========================================================================
+  const risky = h("details", { class: "risky-options", style: "margin-top:28px" }, [
+    h("summary", { style: "cursor:pointer;font-weight:600;color:var(--err)" },
+      "Risky options (hidden — expand to manage)"),
+  ]);
+  el.append(risky);
+  risky.append(buildPublicModeGate());
+}
+
+// --- Public Hacking Mode gate (server-enforced consent: attest -> 1 min -> token) ---
+async function buildPublicModeGate() {
+  const panel = h("div", { class: "panel", style: "border-color:var(--crimson);margin-top:12px" });
+  panel.append(h("h2", {}, "Public Hacking Mode — open internet"));
+  panel.append(h("div", { class: "note", style: "border-left:3px solid var(--err);padding-left:10px;margin-bottom:10px" },
+    "RISKY OPTION. Activating this LIFTS THE SCOPE GATE: every tool in NACHTKLAUE may " +
+    "then target public IPs and hostnames on the open internet — attack public " +
+    "websites and systems, not only the local lab network. Your machine needs " +
+    "internet access, real packets are sent to third parties, and anything you " +
+    "point at is a real system you must be authorised to test. Own risk, at your " +
+    "own responsibility. Enabling requires reading the disclaimer, typing the " +
+    "attestation phrase, and waiting a mandatory 1 minute — enforced on the " +
+    "server, not just in this UI."));
+  const statusLine = h("div", { class: "note", style: "margin-bottom:10px" }, "loading status…");
+  panel.append(statusLine);
+  const body = h("div");
+  panel.append(body);
+  try {
+    const [status, d] = await Promise.all([
+      getPublicModeStatus(), getPublicModeDisclaimer(),
+    ]);
+    renderPublicModeBody(body, statusLine, status, d);
+  } catch (e) {
+    statusLine.textContent = "public-mode status: " + e.message;
+  }
+  return panel;
+}
+
+function renderPublicModeBody(body, statusLine, status, d) {
+  body.innerHTML = "";
+  statusLine.textContent = status.active
+    ? "STATE: ACTIVE — scope gate is LIFTED. Public targets are accepted by every tool. (Dashboard binding unchanged.)"
+    : "STATE: OFF — scope gate active (lab-only: loopback + RFC1918 + allowlist).";
+  statusLine.style.color = status.active ? "var(--err)" : "var(--text-dim)";
+  if (status.active) {
+    body.append(h("div", { class: "note", style: "margin-bottom:10px" },
+      "Safety invariants: " + Object.entries(status.safety || {})
+        .map(([k, v]) => `${k}: ${v}`).join("   ·   ")));
+    body.append(h("button", {
+      class: "btn btn-danger",
+      onclick: async () => {
+        try {
+          const r = await deactivatePublicMode();
+          toast("Public Hacking Mode deactivated — scope gate restored", "ok");
+          renderPublicModeBody(body, statusLine, r, d);
+        } catch (e) { toast("deactivate: " + e.message, "err"); }
+      },
+    }, "Deactivate Public Hacking Mode"));
+    return;
+  }
+  // OFF -> show disclaimer + attestation flow
+  body.append(
+    h("div", { class: "note", style: "font-size:12.5px;color:var(--text-dim);line-height:1.7;white-space:pre-wrap;margin:8px 0" },
+      d.text),
+  );
+  const phraseIn = h("input", {
+    id: "pm-phrase", type: "text",
+    placeholder: "type the attestation phrase shown above (case-sensitive)",
+  });
+  const btn = h("button", { class: "btn btn-danger", onclick: doArmAndActivate },
+    "I accept the risk — arm & activate");
+  const log = h("div", { class: "note", style: "margin-top:10px" }, "");
+  body.append(
+    h("div", { style: "display:flex;gap:10px;align-items:flex-end;flex-wrap:wrap" }, [
+      h("div", { style: "flex:1;min-width:280px" }, [
+        h("label", {}, "Attestation (server-verified, not cosmetic)"), phraseIn]),
+      btn,
+    ]),
+    log,
+  );
+
+  async function doArmAndActivate() {
+    btn.disabled = true;
+    log.textContent = "";
+    try {
+      // step 1: arm (phrase + version verified on the server)
+      log.textContent = "arming (attestation checked server-side)…";
+      const arm = await armPublicMode(phraseIn.value.trim(), d.disclaimer_version);
+      // step 2: honour the MANDATORY 1-minute wait. Server-authoritative:
+      // use wait_until_utc from the arm response; fall back to a local floor.
+      const now = Date.now();
+      let target = Date.parse(arm.wait_until_utc || "");
+      if (isNaN(target)) target = now + (arm.countdown_seconds || 60) * 1000;
+      const floor = now + (arm.countdown_seconds || 60) * 1000;
+      const endAt = Math.max(target, floor);
+      await new Promise((resolve) => {
+        const tick = () => {
+          const rem = Math.max(0, endAt - Date.now());
+          const s = Math.ceil(rem / 1000);
+          log.textContent = "armed — mandatory wait (server-enforced): " + s + " s remaining…";
+          if (rem <= 0) resolve(); else setTimeout(tick, 250);
+        };
+        tick();
+      });
+      // step 3: activate with the one-shot token
+      log.textContent = "wait complete — activating Public Hacking Mode…";
+      const r = await activatePublicMode(arm.token);
+      toast("Public Hacking Mode ACTIVATED — scope gate lifted (own risk)", "err");
+      renderPublicModeBody(body, statusLine, r, d);
+    } catch (e) {
+      log.textContent = "blocked: " + e.message +
+        "  (the phrase, the version and the 1-minute wait are all enforced server-side)";
+      btn.disabled = false;
+    }
+  }
 }
 registerView("settings", viewSettings);
 
@@ -1237,6 +1358,273 @@ async function viewMalwareLabRealWorld(el) {
   loadRuns();
 }
 registerView("malwarelabrw", viewMalwareLabRealWorld);
+
+// ===========================================================================
+// MALICIOUS CODE — genuinely offensive behaviours (own risk)
+// Real, functional implementations. Default scope local/in-process/loopback.
+// Public (internet-facing) capabilities are double-gated: this consent flow
+// AND the platform PUBLIC HACKING MODE. The consent gate (one-shot token +
+// cooldown) is enforced server-side; the UI only displays the disclaimer,
+// performs the attestation, honours the countdown, and returns the token.
+// ===========================================================================
+async function viewMaliciousCode(el) {
+  el.append(h("div", { class: "section-head" }, [h("h1", {}, "Malicious Code — Offensive (own risk)")]));
+  el.append(h("div", { class: "note", style: "border-left:3px solid var(--crimson);padding-left:10px" },
+    "Genuinely functional offensive capabilities (real encryption, real file " +
+    "replication, real PE surgery, real loopback C2/phishing, real in-process " +
+    "exploitation, real bounded floods). Default scope is LOCAL / in-process / " +
+    "LOOPBACK. Public (internet-facing) capabilities are additionally gated by " +
+    "the platform PUBLIC HACKING MODE — without it, public targets are rejected " +
+    "by the scope gate (403). By running any of these you accept full " +
+    "responsibility — at YOUR OWN RISK."));
+
+  // ---- consent gate (server-side, 3 steps) --------------------------------
+  let d = null;
+  const gate = h("div", { class: "panel", style: "border-color:var(--crimson)" });
+  el.append(gate);
+  try {
+    d = await getMaliciousDisclaimer();
+    gate.append(
+      h("h2", {}, "Consent gate (server-side, 3 steps)"),
+      h("div", { class: "note", style: "font-size:12.5px;color:var(--text-dim);line-height:1.7;white-space:pre-wrap;margin:8px 0" }, d.text));
+    gate.append(h("div", { class: "note", style: "margin-top:6px" },
+      "Attestation phrase: " + esc(d.phrase) + "   ·   mandatory wait: " +
+      d.cooldown_seconds + " s (server-enforced, not cosmetic)   ·   " +
+      "public targets need PUBLIC HACKING MODE: " +
+      (d.public_mode_active ? "ACTIVE" : "inactive")));
+  } catch (e) { gate.append(h("div", { class: "empty" }, "disclaimer: " + e.message)); }
+
+  // ---- capabilities -------------------------------------------------------
+  let caps = [];
+  const capPanel = h("div", { class: "panel" });
+  el.append(capPanel);
+  try {
+    const r = await getMaliciousCapabilities();
+    caps = Array.isArray(r.capabilities) ? r.capabilities : [];
+    const rows = caps.map((c) => {
+      const pub = c.scope === "PUBLIC-MODE";
+      return [
+        h("td", { class: "mono" }, c.key),
+        h("td", {}, c.name),
+        h("td", {}, c.family),
+        h("td", {}, h("span", { class: "tag", style: pub ? "color:var(--warn);border-color:var(--warn)" : "" },
+          c.scope)),
+        h("td", {}, c.summary),
+      ];
+    });
+    capPanel.append(h("h2", {}, "Offensive capabilities"),
+      caps.length ? h("table", {}, [
+        h("tr", {}, [h("th", {}, "Key"), h("th", {}, "Name"), h("th", {}, "Family"),
+                    h("th", {}, "Scope"), h("th", {}, "Summary")]),
+        ...rows]) : h("div", { class: "empty" }, "no capabilities"));
+    capPanel.append(h("div", { class: "note", style: "margin-top:10px" },
+      "PUBLIC-MODE capabilities require the operator to enable PUBLIC HACKING " +
+      "MODE (Settings → Risky options). Everything else is local / in-process / " +
+      "loopback."));
+  } catch (e) { capPanel.append(h("div", { class: "empty" }, e.message)); }
+
+  // ---- run form (consent-gated) -------------------------------------------
+  const form = h("div", { class: "panel" });
+  el.append(form);
+  form.append(h("h2", {}, "Run offensive capability"));
+  const capSel = h("select", { id: "mc-cap" }, caps.map((c) =>
+    h("option", { value: c.key }, (c.scope === "PUBLIC-MODE" ? "[PUBLIC] " : "") + c.key + " — " + c.name)));
+  form.append(h("label", {}, "Capability"), capSel);
+
+  // per-capability optional parameters (shown only when relevant)
+  const pub = (k) => k === "public_target" || k === "exploit_public" ||
+                     k === "ddos_public" || k === "phishing_public";
+  const optTarget = h("div", { id: "mc-opt-target", style: "display:none" }, [
+    h("label", {}, "Public target host (e.g. 93.184.216.34 or example.com)"),
+    h("input", { id: "mc-target", placeholder: "public host or IP (PUBLIC mode required)" })]);
+  const optPort = h("div", { id: "mc-opt-port", style: "display:none" }, [
+    h("label", {}, "Port"),
+    h("input", { id: "mc-port", type: "number", value: "80", min: "1", max: "65535" })]);
+  const optDur = h("div", { id: "mc-opt-dur", style: "display:none" }, [
+    h("label", {}, "Duration (s)"),
+    h("input", { id: "mc-dur", type: "number", value: "2", min: "0.1", max: "30" })]);
+  const optRps = h("div", { id: "mc-opt-rps", style: "display:none" }, [
+    h("label", {}, "Rate (packets/s)"),
+    h("input", { id: "mc-rps", type: "number", value: "5000", min: "1", max: "200000" })]);
+  const optExploit = h("div", { id: "mc-opt-exploit", style: "display:none" }, [
+    h("label", {}, "Exploit type"),
+    h("select", { id: "mc-exploit" }, [
+      h("option", { value: "path_traversal" }, "path_traversal"),
+      h("option", { value: "sqli" }, "sqli")])]);
+  const optService = h("div", { id: "mc-opt-service", style: "display:none" }, [
+    h("label", {}, "Phish target service"),
+    h("select", { id: "mc-service" }, [
+      h("option", { value: "generic" }, "generic"),
+      h("option", { value: "github" }, "github"),
+      h("option", { value: "office365" }, "office365"),
+      h("option", { value: "bank" }, "bank")])]);
+  const optFiles = h("div", { id: "mc-opt-files", style: "display:none" }, [
+    h("label", {}, "Files to encrypt (then restored)"),
+    h("input", { id: "mc-nfiles", type: "number", value: "5", min: "1", max: "64" })]);
+  const optTargetDir = h("div", { id: "mc-opt-targdir", style: "display:none" }, [
+    h("label", {}, "Target directory (inside the project)"),
+    h("input", { id: "mc-targdir", placeholder: "data/malicious_code/... (default: auto)" })]);
+  const optBots = h("div", { id: "mc-opt-bots", style: "display:none" }, [
+    h("label", {}, "Bot processes (loopback C2)"),
+    h("input", { id: "mc-nbots", type: "number", value: "3", min: "1", max: "16" })]);
+  form.append(optTarget, optPort, optDur, optRps, optExploit, optService,
+              optFiles, optTargetDir, optBots);
+
+  function syncOpts() {
+    const k = capSel.value;
+    optTarget.style.display = pub(k) ? "" : "none";
+    optPort.style.display = (k === "ddos_public") ? "" : "none";
+    optDur.style.display = (k === "ddos" || k === "ddos_public" || k === "phishing" ||
+                            k === "phishing_public" || k === "cryptojacker") ? "" : "none";
+    optRps.style.display = (k === "ddos" || k === "ddos_public") ? "" : "none";
+    optExploit.style.display = (k === "exploit" || k === "exploit_public") ? "" : "none";
+    optService.style.display = (k === "phishing" || k === "phishing_public") ? "" : "none";
+    optFiles.style.display = (k === "ransomware") ? "" : "none";
+    optTargetDir.style.display = (k === "ransomware" || k === "worm" ||
+                                  k === "wiper" || k === "virus" ||
+                                  k === "log_wipe") ? "" : "none";
+    optBots.style.display = (k === "botnet") ? "" : "none";
+  }
+  capSel.addEventListener("change", syncOpts);
+  syncOpts();
+
+  const phraseIn = h("input", { id: "mc-phrase", type: "password",
+    placeholder: "type the attestation phrase shown above" });
+  const gateBtn = h("button", { class: "btn btn-danger", onclick: doRun }, "I accept — arm & run");
+  const statusLine = h("div", { id: "mc-status", class: "note", style: "margin-top:10px" }, "");
+  form.append(
+    h("div", { class: "hr" }),
+    h("div", { style: "display:flex;gap:10px;align-items:flex-end;flex-wrap:wrap" }, [
+      h("div", { style: "flex:1;min-width:240px" }, [
+        h("label", {}, "Attestation (server-verified, not cosmetic)"), phraseIn]),
+      gateBtn,
+    ]),
+    statusLine,
+  );
+  const out = h("div", { class: "panel" });
+  el.append(out);
+
+  function waitUntilMs(waitUntilUtc, floorMs) {
+    const now = Date.now();
+    let target = Date.parse(waitUntilUtc || "");
+    if (isNaN(target)) target = now + floorMs;
+    return Math.max(0, Math.max(target, now + floorMs) - now);
+  }
+
+  async function doRun() {
+    if (!d) { toast("disclaimer not loaded — cannot attest", "err"); return; }
+    const cap = capSel.value;
+    gateBtn.disabled = true;
+    statusLine.textContent = "arming offensive mode …";
+    let token = null, waitMs = 0;
+    try {
+      const arm = await armMalicious(phraseIn.value, d.disclaimer_version);
+      token = arm.token;
+      waitMs = waitUntilMs(arm.wait_until_utc, (arm.cooldown_seconds || 15) * 1000);
+    } catch (e) {
+      gateBtn.disabled = false;
+      statusLine.textContent = "arm failed: " + e.message +
+        "  (phrase and version are checked on the server)";
+      return;
+    }
+    const endAt = Date.now() + waitMs;
+    statusLine.textContent = "armed — offensive countdown (server-enforced):";
+    await new Promise((resolve) => {
+      const tick = () => {
+        const rem = Math.max(0, endAt - Date.now());
+        const s = Math.ceil(rem / 1000);
+        statusLine.textContent = "armed — running in " + s + " s (server enforces this gate)…";
+        if (rem <= 0) resolve(); else setTimeout(tick, 200);
+      };
+      tick();
+    });
+    statusLine.textContent = "countdown done — dispatching " + cap + " (own risk)…";
+    const body = { capability: cap, token };
+    if (pub(cap)) {
+      const t = document.getElementById("mc-target").value.trim();
+      if (!t) { gateBtn.disabled = false; statusLine.textContent = "public target required"; return; }
+      body.target = t;
+      if (cap === "ddos_public") body.port = parseInt(document.getElementById("mc-port").value, 10) || 80;
+    }
+    if (cap === "ddos" || cap === "ddos_public") {
+      body.duration_s = parseFloat(document.getElementById("mc-dur").value) || 2;
+      body.rps = parseInt(document.getElementById("mc-rps").value, 10) || 5000;
+    }
+    if (cap === "phishing" || cap === "phishing_public") {
+      body.duration_s = parseFloat(document.getElementById("mc-dur").value) || 5;
+      body.service = document.getElementById("mc-service").value;
+    }
+    if (cap === "exploit" || cap === "exploit_public")
+      body.exploit = document.getElementById("mc-exploit").value;
+    if (cap === "ransomware") {
+      body.n_files = parseInt(document.getElementById("mc-nfiles").value, 10) || 5;
+      const td = document.getElementById("mc-targdir").value.trim();
+      if (td) body.target_dir = td;
+    }
+    if (["worm","wiper","virus","log_wipe"].includes(cap)) {
+      const td = document.getElementById("mc-targdir").value.trim();
+      if (td) body.target_dir = td;
+    }
+    if (cap === "botnet")
+      body.n_bots = parseInt(document.getElementById("mc-nbots").value, 10) || 3;
+    try {
+      const r = await runMalicious(cap, token, body);
+      out.innerHTML = "";
+      out.append(h("h2", {}, "Result — " + (r.capability || cap)),
+        h("div", { class: "note", style: "color:var(--err);margin-bottom:8px" },
+          "mode=" + (r.mode || "offensive") + "  ·  risk: " + (r.risk || "USER'S OWN RISK")),
+        r.safety ? h("div", { class: "note", style: "margin-bottom:8px" },
+          "safety: " + Object.entries(r.safety).map(([k, v]) => `${k}=${v}`).join("  ·  ")) : null,
+        pre(r));
+      if (r.scan_id) toast("offensive run recorded (" + cap + ")", "ok");
+      statusLine.textContent = "done (" + cap + ") — token consumed; re-arm to run again.";
+      loadRuns();
+    } catch (e) {
+      out.innerHTML = "";
+      out.append(h("div", { class: "empty" }, "run: " + e.message));
+      statusLine.textContent = "run blocked/failed: " + e.message;
+    } finally {
+      gateBtn.disabled = false;
+    }
+  }
+
+  // ---- run history --------------------------------------------------------
+  const histPanel = h("div", { class: "panel" });
+  el.append(histPanel);
+  histPanel.append(h("h2", {}, "Run history"));
+  const histBox = h("div");
+  histPanel.append(histBox);
+  async function loadRuns() {
+    histBox.innerHTML = "";
+    try {
+      const { runs } = await getMaliciousRuns(20);
+      if (!runs || !runs.length) { histBox.append(h("div", { class: "empty" }, "no recorded runs yet")); return; }
+      const rows = runs.map((r) => {
+        const d2 = r.data || {};
+        const cap = (r.kind || "").replace(/^mc_/, "");
+        const metric = (d2.files_encrypted != null ? `files ${d2.files_encrypted}`
+          : d2.nodes_infected != null ? `nodes ${d2.nodes_infected}`
+          : d2.credentials_harvested != null ? `creds ${d2.credentials_harvested}`
+          : d2.bots_connected != null ? `bots ${d2.bots_connected}`
+          : d2.rows_returned != null ? `rows ${d2.rows_returned}`
+          : d2.dirs_infected != null ? `dirs ${d2.dirs_infected}`
+          : d2.real != null ? "real" : "—");
+        return [
+          h("td", { class: "mono" }, (r.started_at || r.created || "").slice(5, 19)),
+          h("td", { class: "mono" }, cap),
+          h("td", { class: "mono" }, metric),
+          h("td", {}, statusBadge(r.status)),
+        ];
+      });
+      histBox.append(h("table", {}, [
+        h("tr", {}, [h("th", {}, "Started"), h("th", {}, "Capability"),
+                    h("th", {}, "Metric"), h("th", {}, "Status")]),
+        ...rows]));
+    } catch { /* none yet */ }
+  }
+  loadRuns();
+}
+registerView("maliciouscode", viewMaliciousCode);
 
 // ===========================================================================
 // register core views

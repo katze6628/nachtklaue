@@ -75,7 +75,7 @@ async def capture(interface: str, seconds: float = 10.0,
     seconds = max(1.0, min(float(seconds), MAX_CAPTURE_SECONDS))
     if target:
         try:
-            check_scope(target, allowed=scope_allowed or ["localhost"])
+            check_scope(target)
         except ScopeViolation as exc:
             return {"started": False, "reason": f"scope violation: {exc}"}
 

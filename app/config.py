@@ -99,6 +99,13 @@ class Settings:
         )
         self.allowed_scan_hosts = _env("allowed_scan_hosts", "localhost")
 
+        # Risky opt-in (off by default): lifts the scope gate so every tool may
+        # target public IPs / resolvable hostnames on the open internet. Only
+        # ever flipped by the server-side consent gate in app/services/public_mode.py
+        # (attest phrase -> one-shot token -> one-minute wait -> activate), never
+        # by a plain settings PUT. See that module for the contract.
+        self.public_mode = _env("public_mode", False)
+
         # Merge file overrides (last wins)
         for key, value in self.file.items():
             if hasattr(self, key):
@@ -124,6 +131,7 @@ class Settings:
             "ai_default_model": self.ai_default_model,
             "allowed_scan_cidrs": self.allowed_scan_cidrs,
             "allowed_scan_hosts": self.allowed_scan_hosts,
+            "public_mode": self.public_mode,
         }
 
     def save(self) -> None:

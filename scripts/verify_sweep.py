@@ -97,6 +97,15 @@ ENDPOINTS = [
     # Reports
     ("GET", "/api/reports", None, "report list", False),
     ("POST", "/api/reports/generate", None, "generate tools report", False),
+    # Malicious code (OFFENSIVE) — read-only metadata only; the /run endpoint
+    # is deliberately NOT in the sweep (it executes offensive action and needs
+    # the consent gate +, for public targets, PUBLIC mode).
+    ("GET", "/api/malicious-code/disclaimer", None, "offensive consent disclaimer", False),
+    ("GET", "/api/malicious-code/capabilities", None, "offensive capability menu", False),
+    ("GET", "/api/malicious-code/runs", None, "offensive run history", False),
+    # Public hacking mode (risky option) — status is read-only; arm/activate
+    # are consent-gated and deliberately NOT in the sweep.
+    ("GET", "/api/system/public-mode/status", None, "public-mode status (off by default)", False),
 ]
 
 client = TestClient(app)

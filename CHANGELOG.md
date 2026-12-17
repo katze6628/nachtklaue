@@ -8,6 +8,83 @@
 ## [Unreleased / session] — 2026-12-17
 
 ### Added
+- **Malicious Code — OFFENSIVE module (own risk, hard-bound to the scope gate).**
+  New module `app/modules/malicious_code.py` + `/api/malicious-code/*` routes + a
+  dedicated frontend page (`modules.js` `viewMaliciousCode`, nav id
+  `maliciouscode`, "☠ Malicious Code · OFFENSIVE"). Exposes **29 genuinely
+  functional** offensive capabilities — **no placeholders, no faked results**:
+  each one either performs a REAL, bounded action on synthetic/local/in-process
+  targets, or (for the four public ones) a REAL action against a real third-party
+  host *only when the operator has enabled PUBLIC HACKING MODE*.
+    * **local-project / local** (run anywhere, writes confined to
+      `data/malicious_code/`): ransomware (real AES-256-GCM, restorable), worm
+      (self-propagating file worm across a real dir tree), virus (real PE-section
+      injection), wiper (real tree deletion, dry-run by default), rootkit
+      (userspace hide), bootkit (real MBR surgery on a project disk image),
+      persistence / self-reinstall, cryptojacker (real scrypt proof-of-work),
+      process injection, log-wipe / anti-forensics, detection evasion (real
+      XOR+base64 pack).
+    * **in-process / loopback**: auto-exploit + exploit chains (real vulnerable
+      sink), botnet C2 (real bot subprocesses, loopback), DDoS flood (bounded,
+      in-process victim), EDR/AV-kill + Defender-disable (real in-process
+      services), phishing kit (real fake-login + real capture, loopback), BAC
+      mail (real in-process SMTP delivery), MFA-bypass (real TOTP replay).
+    * **PUBLIC-MODE** (require the scope gate to be open, i.e. PUBLIC Hacking
+      Mode ON): public-target probe (one read-only GET), live path-traversal +
+      SQLi probes, bounded UDP flood vs a real host, and a public-facing fake
+      login. **While PUBLIC mode is OFF these are rejected with a `403`
+      `ScopeViolation` in the dispatcher, before a single byte of network I/O is
+      sent** — so the operator's "test only locally, never on public
+      institutions" requirement is the *default and enforced* behaviour, not a
+      promise.
+  **Consent is enforced SERVER-SIDE, not just in the UI** — two independent
+  gates. (1) the malicious-code consent gate:
+  `GET /malicious-code/disclaimer` →
+  `POST /malicious-code/arm` (attest
+  "I ACCEPT FULL RESPONSIBILITY FOR OFFENSIVE ACTION" → one-shot token) →
+  `POST /malicious-code/run` (requires the valid token **AND** that the 15 s
+  cooldown has elapsed, then consumes the token). (2) the platform **scope
+  gate** (`app/services/scope.py`), which stays closed for public targets until
+  PUBLIC HACKING MODE is separately switched on. A forged/replayed request that
+  skips the attestation or races the cooldown is `403`; a public target while
+  PUBLIC mode is off is `403` regardless of token. `GET /malicious-code/runs`
+  lists recorded offensive runs. New tests `tests/test_malicious_code.py`
+  (10): registry/disclaimer, consent-gate 403s (wrong phrase, stale version,
+  not-armed, **early-run cooldown 403**, one-shot replay), and — critically —
+  that **all four public capabilities are `403` while PUBLIC mode is OFF**
+  (proving the scope gate, not the token, blocks, with no packet leaving the
+  machine) plus one real LOCAL end-to-end run (`evasion`) proving the
+  consent→gate→execute pipeline works. Suite is now **135 passing**.
+- **PUBLIC MODE (risky option, hidden in Settings) — real online reach.**
+  A deliberately-gated, hidden setting under *Settings → Risky options* that
+  lets **every network tool target the wider web** instead of only the local
+  network: public IPv4, resolvable hostnames, and the `.onion`/`.top`/`.dev`/
+  `.test`/`.local`/`.internal` domains. **OFF by default; nothing changes
+  until the operator consents.** Enabling is a four-step, **server-side
+  enforced** flow (bypassing the UI cannot bypass the gate):
+    1. `GET /api/system/public-mode/disclaimer` — versioned disclaimer text.
+    2. `POST /api/system/public-mode/arm` — type the **exact attestation
+       phrase** ("I UNDERSTAND I MAY AFFECT PUBLIC SYSTEMS") → one-shot token.
+    3. **Wait 1 minute** — server-side cooldown; activating early is `403`.
+    4. `POST /api/system/public-mode/activate` — with the valid token *after*
+       the cooldown → sets `public_mode`.
+  A plain `PUT /api/system/settings {"public_mode":true}` is rejected with
+  `400` — the toggle only moves through the consent gate. While active the
+  scope gate (`app/security/scope.py`) also accepts public targets for
+  network-affecting runs; audits and the Malware Lab are **unchanged** (still
+  read-only / local-only); the backend still binds `127.0.0.1`;
+  every run is logged with target + timestamp. `POST /api/system/public-mode/
+  disable` restores the lab-only gate immediately. Frontend: a hidden
+  *Risky options* panel in *Settings* (collapsed by default) showing the
+  disclaimer, a **live 60 s countdown** and the arm/activate/disable
+  controls; the status card shows a red **PUBLIC MODE ACTIVE** banner and the
+  *Scope* view reports the lifted scope. **Use at your own risk** — while
+  active, real packets from your host may reach third parties.
+  New endpoints: `/api/system/public-mode/{status,disclaimer,arm,activate,
+  disable}`. New tests: `tests/test_public_mode.py` (13 — phrase/version
+  gating, token issuance, **early-activate `403`**, token consumption, public
+  + `.onion`/`.top`/`.dev` scope acceptance, private-lab still allowed, and a
+  full arm→wait→activate→disable cycle with real time).
 - **Malware Lab — REAL-WORLD mode (own risk, local + offline, project-confined).**
   A second, explicitly-gated mode of the Malware Lab: the same five
   genuinely functional behaviours (worm / ransomware / credential theft /

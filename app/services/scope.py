@@ -39,6 +39,14 @@ def check_scope(target: str) -> str:
     if parsed.scheme and parsed.scheme not in ("http", "https"):
         raise ScopeViolation(f"scheme not allowed: {parsed.scheme}")
 
+    # PUBLIC MODE (risky opt-in, lifted server-side by the consent gate in
+    # app/services/public_mode.py): the scope gate is opened, so any host —
+    # public IP or resolvable hostname — is accepted. The scheme check above
+    # (http/https only) still applies. This is the single switch that lets
+    # every tool target the open internet instead of only the lab network.
+    if getattr(settings, "public_mode", False):
+        return target
+
     explicit = [h.strip().lower() for h in settings.allowed_scan_hosts.split(",") if h.strip()]
     if host.lower() in explicit:
         return target
@@ -64,9 +72,22 @@ def check_scope(target: str) -> str:
 
 
 def describe_scope() -> dict:
+    if getattr(settings, "public_mode", False):
+        return {
+            "allowed_cidrs": [n.strip() for n in settings.allowed_scan_cidrs.split(",") if n.strip()],
+            "allowed_hosts": [h.strip() for h in settings.allowed_scan_hosts.split(",") if h.strip()],
+            "public_mode": True,
+            "effective_scope": "PUBLIC — scope gate lifted: any IP or resolvable hostname accepted",
+            "note": "PUBLIC HACKING MODE is ACTIVE. Every tool may now target "
+                    "public systems on the internet at the operator's own "
+                    "risk. Deactivate it in Settings to restore lab-only scope.",
+        }
     return {
         "allowed_cidrs": [n.strip() for n in settings.allowed_scan_cidrs.split(",") if n.strip()],
         "allowed_hosts": [h.strip() for h in settings.allowed_scan_hosts.split(",") if h.strip()],
+        "public_mode": False,
+        "effective_scope": "LAB — loopback + RFC1918 + explicit allowlist only",
         "note": "Only these targets may be actively scanned or tested. "
-                "Everything else is read-only observation at most.",
+                "Everything else is read-only observation at most. "
+                "Public mode (risky option in Settings) can lift this gate.",
     }

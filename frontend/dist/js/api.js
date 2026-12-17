@@ -57,6 +57,34 @@ export const armRealWorld = (phrase, disclaimer_version) =>
 export const runRealWorld = (kind, token, extra = {}) =>
   post("/malware-lab/real-world/run", Object.assign({ kind, token }, extra));
 
+// ---- Malicious code — genuinely offensive behaviours (own risk) -----------
+// Real, functional malware/exploit implementations. Default scope is local /
+// in-process / loopback only. Public (internet-facing) capabilities are
+// DOUBLE-gated: this consent flow AND the platform PUBLIC HACKING MODE.
+// The consent gate is enforced on the BACKEND (one-shot token + cooldown);
+// the UI only shows the disclaimer, performs the attestation, honours the
+// countdown, and passes the token back. A forged UI can never skip the wait.
+export const getMaliciousDisclaimer = () => get("/malicious-code/disclaimer");
+export const getMaliciousCapabilities = () => get("/malicious-code/capabilities");
+export const armMalicious = (phrase, disclaimer_version) =>
+  post("/malicious-code/arm", { phrase, disclaimer_version });
+export const runMalicious = (capability, token, extra = {}) =>
+  post("/malicious-code/run", Object.assign({ capability, token }, extra));
+export const getMaliciousRuns = (limit = 25) => get("/malicious-code/runs?limit=" + limit);
+
+// ---- Public Hacking Mode (risky option, server-side consent gate) ---------
+// Lifting the scope gate lets every tool target public IPs / hostnames on the
+// open internet (own risk). Enabling is gated on the BACKEND: attest the
+// phrase, wait the mandatory 1 minute (server-enforced), then activate with
+// the one-shot token. A forged UI can never skip the wait. These helpers keep
+// modules.js from building URLs by hand; the 60 s wait is a backend contract.
+export const getPublicModeStatus = () => get("/system/public-mode/status");
+export const getPublicModeDisclaimer = () => get("/system/public-mode/disclaimer");
+export const armPublicMode = (phrase, disclaimer_version) =>
+  post("/system/public-mode/arm", { phrase, disclaimer_version });
+export const activatePublicMode = (token) => post("/system/public-mode/activate", { token });
+export const deactivatePublicMode = () => post("/system/public-mode/deactivate", {});
+
 // ---- WebSocket: live hardware + task updates ---------------------------
 let ws = null;
 const wsSubs = new Map();
