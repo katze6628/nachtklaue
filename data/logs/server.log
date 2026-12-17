@@ -1,0 +1,8 @@
+INFO:     Started server process [9]
+INFO:     Waiting for application startup.
+2026-12-17 04:50:11,322 nkt.engine INFO Task engine started (tick=5.0s)
+2026-12-17 04:50:11,322 nkt.main INFO NACHTKLAUE backend ready on 127.0.0.1:8080
+INFO:     Application startup complete.
+INFO:     Uvicorn running on http://127.0.0.1:8080 (Press CTRL+C to quit)
+2026-12-17 04:50:11,408 nkt.main INFO tool rescan complete: 26 scanned
+INFO:     127.0.0.1:43430 - "GET /api/system/hardware HTTP/1.1" 200 OK

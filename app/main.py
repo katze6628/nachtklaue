@@ -1,0 +1,630 @@
+"""NACHTKLAUE — FastAPI application entry point.
+
+Wires together:
+- the autonomous task engine (with all security-module handlers),
+- system / AI / task routers (pre-existing),
+- per-module API routers (network, vuln, web, windows, linux, malware,
+  exploit, password, forensics, adversary, virtualization, reports),
+- WebSocket hub for live dashboard updates,
+- static frontend (React build) when present.
+
+Default binding: 127.0.0.1:8080 (localhost only, by design).
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+from contextlib import asynccontextmanager
+
+from fastapi import APIRouter, FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from app.config import settings, PROJECT_ROOT, REPORTS_DIR
+from app.database import Base, engine as db_engine, SessionLocal, ScanResult, Vulnerability
+from app.agent.engine import engine
+from app.ws import hub
+from app.routers import ai as ai_router
+from app.routers import system as system_router
+from app.routers import tasks as tasks_router
+from app.services.scope import check_scope, ScopeViolation
+from app.modules import (
+    adversary, exploit, forensics, linuxsec, malware,
+    network, password, vuln, websec, windows,
+)
+from app import vm
+
+logging.basicConfig(level=logging.INFO,
+                    format="%(asctime)s %(name)s %(levelname)s %(message)s")
+log = logging.getLogger("nkt.main")
+
+
+# ---------------------------------------------------------------------------
+# Lifespan
+# ---------------------------------------------------------------------------
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    async with db_engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    await engine.start()
+    # initial tool inventory scan (non-blocking)
+    asyncio.create_task(_initial_tool_scan())
+    # periodic hardware broadcast so the dashboard stays live
+    bcast_task = asyncio.create_task(_hardware_broadcast())
+    log.info("NACHTKLAUE backend ready on %s:%d", settings.host, settings.port)
+    yield
+    bcast_task.cancel()
+    try:
+        await bcast_task
+    except asyncio.CancelledError:
+        pass
+    await engine.shutdown()
+    await db_engine.dispose()
+
+
+async def _initial_tool_scan() -> None:
+    from app.services import tools
+    try:
+        results = await tools.rescan()
+        log.info("tool rescan complete: %d scanned", len(results))
+    except Exception:  # noqa: BLE001
+        log.exception("initial tool rescan failed")
+
+
+async def _hardware_broadcast() -> None:
+    from app.services import host
+    while True:
+        try:
+            snap = await host.full_snapshot()
+            await hub.broadcast("hardware", {"summary": snap.get("summary", {})})
+        except Exception:  # noqa: BLE001
+            pass
+        await asyncio.sleep(10)
+
+
+app = FastAPI(title="NACHTKLAUE", version="1.0.0", lifespan=lifespan)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[f"http://{settings.host}:{settings.port}"],
+    allow_methods=["*"], allow_headers=["*"],
+)
+
+
+# ---------------------------------------------------------------------------
+# Register all security-module handlers with the task engine
+# ---------------------------------------------------------------------------
+for _mod in (network, vuln, websec, windows, linuxsec, malware,
+             exploit, password, forensics, adversary):
+    engine.register_handler(_mod.MODULE, _mod._handler)
+
+
+async def _vm_handler(task_id: int, payload: dict):
+    mode = payload.get("mode", "status")
+    if mode == "status":
+        return await vm.status()
+    if mode == "define":
+        return await vm.define_profile(payload["name"])
+    raise ValueError(f"unknown vm mode: {mode}")
+
+
+engine.register_handler("vm", _vm_handler)
+
+
+# ---------------------------------------------------------------------------
+# Pre-existing routers
+# ---------------------------------------------------------------------------
+app.include_router(ai_router.router)
+app.include_router(system_router.router)
+app.include_router(tasks_router.router)
+
+
+# ---------------------------------------------------------------------------
+# WebSocket
+# ---------------------------------------------------------------------------
+@app.websocket("/ws")
+async def ws_endpoint(ws: WebSocket):
+    await hub.connect(ws)
+    try:
+        while True:
+            await ws.receive_text()  # keep-alive / future control messages
+    except WebSocketDisconnect:
+        await hub.disconnect(ws)
+
+
+# ---------------------------------------------------------------------------
+# Network reconnaissance
+# ---------------------------------------------------------------------------
+net_router = APIRouter(prefix="/api/network", tags=["network"])
+
+
+class ScanBody(BaseModel):
+    target: str = Field(min_length=1, max_length=255)
+    ports: list[int] = Field(default_factory=lambda: [22, 80, 443, 3389])
+    depth: str = "quick"
+
+
+@net_router.get("/scans")
+async def net_scans(limit: int = 25):
+    return {"scans": await network.list_scans(limit=limit)}
+
+
+@net_router.get("/scans/{scan_id}")
+async def net_scan_detail(scan_id: int):
+    async with SessionLocal() as s:
+        rec = await s.get(ScanResult, scan_id)
+        if rec is None:
+            raise HTTPException(404, "scan not found")
+        return rec.to_dict()
+
+
+@net_router.post("/scan")
+async def net_scan(body: ScanBody):
+    try:
+        target = check_scope(body.target)
+    except ScopeViolation as exc:
+        raise HTTPException(403, f"outside authorised scope: {exc}")
+    return await network.scan(target, ports=body.ports, depth=body.depth)
+
+
+@net_router.post("/discover")
+async def net_discover(cidr: str = Query(...), ports: list[int] = [22, 80, 443]):
+    import ipaddress
+    try:
+        ipaddress.ip_network(cidr, strict=False)
+        for net in cidr.split(","):
+            ip = ipaddress.ip_address(net.strip().split("/")[0])
+            check_scope(str(ip))
+    except (ValueError, ScopeViolation) as exc:
+        raise HTTPException(403, f"outside authorised scope: {exc}")
+    return await network.discover_subnet(cidr, ports=ports)
+
+
+@net_router.post("/compare")
+async def net_compare(a: int, b: int):
+    return await network.compare(a, b)
+
+
+app.include_router(net_router)
+
+
+# ---------------------------------------------------------------------------
+# Vulnerability management
+# ---------------------------------------------------------------------------
+vuln_router = APIRouter(prefix="/api/vuln", tags=["vuln"])
+
+
+class CveBody(BaseModel):
+    cve: str = Field(min_length=4, max_length=20)
+    title: str = ""
+    description: str = ""
+    cvss_score: float | None = None
+    cvss_vector: str = ""
+    cwe: str = ""
+    affected: str = ""
+    remediation: str = ""
+
+
+@vuln_router.get("/inventory")
+async def vuln_inventory(limit: int = 50):
+    return {"vulnerabilities": await vuln.inventory(limit=limit)}
+
+
+@vuln_router.get("/lookup/{cve}")
+async def vuln_lookup(cve: str):
+    return await vuln.lookup_cve(cve.upper())
+
+
+@vuln_router.post("")
+async def vuln_add(body: CveBody):
+    return await vuln.add_manual(
+        body.cve.upper(), body.title, body.description,
+        body.cvss_score, body.cvss_vector, body.cwe,
+        body.affected, body.remediation)
+
+
+@vuln_router.put("/{cve}/status")
+async def vuln_status(cve: str, status: str, note: str = ""):
+    if status not in ("open", "in-progress", "fixed", "accepted"):
+        raise HTTPException(400, "invalid status")
+    return await vuln.set_status(cve.upper(), status, note)
+
+
+@vuln_router.get("/audit-requirements")
+async def vuln_audit_requirements(path: str = Query(..., description="path to requirements.txt inside the project")):
+    return await vuln.audit_requirements(path)
+
+
+app.include_router(vuln_router)
+
+
+# ---------------------------------------------------------------------------
+# Web security
+# ---------------------------------------------------------------------------
+web_router = APIRouter(prefix="/api/web", tags=["web"])
+
+
+class WebBody(BaseModel):
+    target: str = Field(min_length=1, max_length=500)
+
+
+@web_router.get("/scans")
+async def web_scans(limit: int = 25):
+    return {"scans": await network.list_scans(kind="web", limit=limit)}
+
+
+@web_router.get("/scans/{scan_id}")
+async def web_scan_detail(scan_id: int):
+    async with SessionLocal() as s:
+        rec = await s.get(ScanResult, scan_id)
+        if rec is None or rec.kind != "web":
+            raise HTTPException(404, "scan not found")
+        return rec.to_dict()
+
+
+@web_router.post("/scan")
+async def web_scan(body: WebBody):
+    try:
+        target = check_scope(body.target)
+    except ScopeViolation as exc:
+        raise HTTPException(403, f"outside authorised scope: {exc}")
+    return await websec.scan_web(target)
+
+
+app.include_router(web_router)
+
+
+# ---------------------------------------------------------------------------
+# Windows / Active Directory
+# ---------------------------------------------------------------------------
+win_router = APIRouter(prefix="/api/windows", tags=["windows"])
+
+
+@win_router.get("/readiness")
+async def win_readiness():
+    return await windows.readiness()
+
+
+@win_router.get("/plan")
+async def win_plan():
+    return await windows.assessment_plan()
+
+
+app.include_router(win_router)
+
+
+# ---------------------------------------------------------------------------
+# Linux security
+# ---------------------------------------------------------------------------
+linux_router = APIRouter(prefix="/api/linux", tags=["linux"])
+
+
+@linux_router.post("/scan")
+async def linux_scan():
+    return await linuxsec.scan_linux()
+
+
+@linux_router.get("/scans")
+async def linux_scans(limit: int = 25):
+    return {"scans": await network.list_scans(kind="linux", limit=limit)}
+
+
+@linux_router.get("/scans/{scan_id}")
+async def linux_scan_detail(scan_id: int):
+    async with SessionLocal() as s:
+        rec = await s.get(ScanResult, scan_id)
+        if rec is None or rec.kind != "linux":
+            raise HTTPException(404, "scan not found")
+        return rec.to_dict()
+
+
+app.include_router(linux_router)
+
+
+# ---------------------------------------------------------------------------
+# Malware research
+# ---------------------------------------------------------------------------
+mw_router = APIRouter(prefix="/api/malware", tags=["malware"])
+
+
+class MwBody(BaseModel):
+    path: str = Field(min_length=2, max_length=500)
+    run_yara: bool = True
+
+
+@mw_router.post("/analyze")
+async def mw_analyze(body: MwBody):
+    from pathlib import Path
+    p = Path(body.path)
+    if not p.is_file():
+        raise HTTPException(404, f"file not found: {p}")
+    # containment rule: samples must live inside the project or the
+    # designated evidence area — never personal home directories.
+    allowed_roots = (PROJECT_ROOT, )
+    if not any(str(p.resolve()).startswith(str(r)) for r in allowed_roots):
+        raise HTTPException(403, "samples must be placed inside the project directory")
+    return await malware.analyze(str(p), run_yara=body.run_yara)
+
+
+@mw_router.get("/analyses")
+async def mw_analyses(limit: int = 25):
+    return {"analyses": await malware.list_analyses(limit=limit)}
+
+
+app.include_router(mw_router)
+
+
+# ---------------------------------------------------------------------------
+# Exploit research
+# ---------------------------------------------------------------------------
+ex_router = APIRouter(prefix="/api/exploit", tags=["exploit"])
+
+
+class CveLookBody(BaseModel):
+    cve: str = Field(min_length=4, max_length=20)
+
+
+class FuzzBody(BaseModel):
+    binary: str = Field(min_length=2, max_length=500)
+    mode: str = "mixed"
+    iterations: int = Field(default=200, ge=10, le=100000)
+    timeout_s: float = Field(default=5, ge=0.1, le=60)
+
+
+@ex_router.get("/readiness")
+async def ex_readiness():
+    return exploit.gdb_readiness()
+
+
+@ex_router.post("/cve")
+async def ex_cve(body: CveLookBody):
+    return await exploit.nvd_cve(body.cve.upper())
+
+
+@ex_router.post("/fuzz")
+async def ex_fuzz(body: FuzzBody):
+    return await exploit.fuzz_target(
+        binary=body.binary, mode=body.mode, iterations=body.iterations,
+        timeout_s=body.timeout_s)
+
+
+app.include_router(ex_router)
+
+
+# ---------------------------------------------------------------------------
+# Password auditing
+# ---------------------------------------------------------------------------
+pw_router = APIRouter(prefix="/api/password", tags=["password"])
+
+
+class CrackBody(BaseModel):
+    hash: str = Field(min_length=4, max_length=300)
+    extra_words: list[str] = Field(default_factory=list, max_length=500)
+
+
+class StrengthBody(BaseModel):
+    password: str = Field(min_length=1, max_length=200)
+
+
+@pw_router.post("/identify")
+async def pw_identify(body: CrackBody):
+    return password.identify(body.hash)
+
+
+@pw_router.post("/crack")
+async def pw_crack(body: CrackBody):
+    return password.crack_offline(body.hash, extra_words=body.extra_words or None)
+
+
+@pw_router.post("/strength")
+async def pw_strength(body: StrengthBody):
+    return password.strength(body.password)
+
+
+@pw_router.get("/hashcat-readiness")
+async def pw_hashcat():
+    return password.hashcat_readiness()
+
+
+app.include_router(pw_router)
+
+
+# ---------------------------------------------------------------------------
+# Digital forensics
+# ---------------------------------------------------------------------------
+fo_router = APIRouter(prefix="/api/forensics", tags=["forensics"])
+
+
+class FoBody(BaseModel):
+    path: str = Field(min_length=2, max_length=500)
+
+
+@fo_router.get("/readiness")
+async def fo_readiness():
+    return forensics.readiness()
+
+
+@fo_router.post("/examine")
+async def fo_examine(body: FoBody):
+    from pathlib import Path
+    p = Path(body.path)
+    if not any(str(p.resolve()).startswith(str(PROJECT_ROOT))):
+        raise HTTPException(403, "evidence must live inside the project directory")
+    return await forensics.examine_file(str(p))
+
+
+@fo_router.post("/timeline")
+async def fo_timeline(root: str = Query(...)):
+    from pathlib import Path
+    if not str(Path(root).resolve()).startswith(str(PROJECT_ROOT)):
+        raise HTTPException(403, "timeline roots must live inside the project directory")
+    return await forensics.timeline(root)
+
+
+app.include_router(fo_router)
+
+
+# ---------------------------------------------------------------------------
+# Adversary emulation
+# ---------------------------------------------------------------------------
+adv_router = APIRouter(prefix="/api/adversary", tags=["adversary"])
+
+
+class AdvBody(BaseModel):
+    scenario: str = Field(min_length=2, max_length=60)
+
+
+@adv_router.get("/scenarios")
+async def adv_scenarios():
+    return {"scenarios": adversary.list_scenarios()}
+
+
+@adv_router.post("/run")
+async def adv_run(body: AdvBody):
+    result = adversary.run_scenario(body.scenario)
+    if "error" in result:
+        raise HTTPException(400, result["error"])
+    return result
+
+
+@adv_router.get("/runs")
+async def adv_runs(limit: int = 25):
+    return {"runs": await network.list_scans(kind="adversary", limit=limit)}
+
+
+app.include_router(adv_router)
+
+
+# ---------------------------------------------------------------------------
+# Virtual machines / lab
+# ---------------------------------------------------------------------------
+vm_router = APIRouter(prefix="/api/vm", tags=["vm"])
+
+
+@vm_router.get("/status")
+async def vm_status():
+    return await vm.status()
+
+
+@vm_router.get("/profiles")
+async def vm_profiles():
+    return {"profiles": vm.LAB_PROFILES}
+
+
+@vm_router.post("/define")
+async def vm_define(name: str = Query(..., min_length=2, max_length=100)):
+    return await vm.define_profile(name)
+
+
+class VmStartBody(BaseModel):
+    name: str = Field(min_length=2, max_length=100)
+    image: str = Field(min_length=3, max_length=200)
+
+
+@vm_router.post("/start")
+async def vm_start(body: VmStartBody):
+    try:
+        return await vm.start(body.name, body.image)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@vm_router.post("/stop")
+async def vm_stop(name: str = Query(...), force: bool = False):
+    return await vm.stop(name, force=force)
+
+
+app.include_router(vm_router)
+
+
+# ---------------------------------------------------------------------------
+# Reports
+# ---------------------------------------------------------------------------
+reports_router = APIRouter(prefix="/api/reports", tags=["reports"])
+
+
+@reports_router.get("")
+async def list_reports():
+    files = sorted(REPORTS_DIR.glob("*.html"), reverse=True)
+    return {"reports": [
+        {"file": f.name, "size": f.stat().st_size,
+         "mtime": f.stat().st_mtime} for f in files
+    ]}
+
+
+@reports_router.get("/{filename}")
+async def get_report(filename: str):
+    f = REPORTS_DIR / filename
+    if ".." in filename or not f.is_file() or f.suffix != ".html":
+        raise HTTPException(404, "report not found")
+    from fastapi.responses import FileResponse
+    return FileResponse(f, media_type="text/html")
+
+
+@reports_router.post("/generate")
+async def generate_report(kind: str = Query(default="system")):
+    """Render a static HTML report for the latest data of a module kind."""
+    import time
+    data: dict = {"kind": kind, "generated_at": time.strftime("%Y-%m-%d %H:%M:%S")}
+    try:
+        if kind == "network":
+            data["scans"] = await network.list_scans(limit=10)
+        elif kind == "web":
+            data["scans"] = await network.list_scans(kind="web", limit=10)
+        elif kind == "linux":
+            data["scans"] = await network.list_scans(kind="linux", limit=10)
+        elif kind == "adversary":
+            data["runs"] = await network.list_scans(kind="adversary", limit=10)
+        elif kind == "vuln":
+            data["vulnerabilities"] = await vuln.inventory(limit=50)
+        elif kind == "tools":
+            from app.services import tools
+            data["tools"] = tools.snapshot()
+        elif kind == "system":
+            from app.services import host
+            data["hardware"] = await host.full_snapshot()
+        else:
+            raise HTTPException(400, f"unknown report kind: {kind}")
+    except HTTPException:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        data["error"] = str(exc)
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    fname = f"report-{kind}-{stamp}.html"
+    html = _render_report_html(fname, data)
+    (REPORTS_DIR / fname).write_text(html, encoding="utf-8")
+    return {"file": fname}
+
+
+def _render_report_html(title: str, data: dict) -> str:
+    def fmt(v):
+        if isinstance(v, (dict, list)):
+            return "<pre>" + json.dumps(v, indent=2, default=str, ensure_ascii=False)[:40000] + "</pre>"
+        return str(v)
+
+    body = "\n".join(
+        f"<h2>{k}</h2>{fmt(v)}" for k, v in data.items()
+        if k not in ("generated_at",))
+    return f"""<!doctype html>
+<html><head><meta charset="utf-8"><title>NACHTKLAUE — {title}</title>
+<style>
+ body{{background:#141618;color:#d8d8d2;font-family:'DejaVu Sans Mono',monospace;margin:2rem}}
+ h1{{color:#c8452c;border-bottom:2px solid #c8452c;padding-bottom:.4rem}}
+ h2{{color:#e0a83c;margin-top:2rem}}
+ pre{{background:#1d2023;padding:1rem;border-left:3px solid #e0a83c;overflow-x:auto;font-size:12px}}
+</style></head><body>
+<h1>NACHTKLAUE Report — {title}</h1>
+{body}
+</body></html>"""
+
+
+app.include_router(reports_router)
+
+
+# ---------------------------------------------------------------------------
+# Static frontend
+# ---------------------------------------------------------------------------
+_dist = PROJECT_ROOT / "frontend" / "dist"
+if _dist.exists():
+    app.mount("/", StaticFiles(directory=_dist, html=True), name="ui")
