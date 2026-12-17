@@ -23,7 +23,16 @@ from app.database import SessionLocal, Vulnerability, utcnow
 
 MODULE = "vuln"
 
-NVD_API = "https://api.nvd.nist.gov/2.0/cves"
+# NVD v2.0 REST. The official host is api.nvd.nist.gov; some networks
+# (e.g. restricted sandboxes) resolve only the legacy services.* host,
+# which serves the identical v2.0 JSON schema. We try both in order and
+# fall back to whichever resolves, so a host-DNS quirk never turns a
+# live NVD into a hard failure.
+NVD_HOSTS = [
+    "https://api.nvd.nist.gov/2.0/cves",
+    "https://services.nvd.nist.gov/rest/json/cves/2.0",
+]
+NVD_API = NVD_HOSTS[0]  # backwards-compatible name
 
 _SEV = [
     (9.0, "CRITICAL"), (7.0, "HIGH"), (4.0, "MEDIUM"), (0.1, "LOW"), (0.0, "NONE"),
@@ -44,6 +53,22 @@ def interpret_cvss(score: float | None) -> dict:
     return {"severity": band, "advice": advice, "score": score}
 
 
+async def _nvd_get(client: httpx.AsyncClient, params: dict) -> httpx.Response:
+    """GET an NVD v2.0 endpoint, trying each known host.
+
+    Raises LookupError only when every host fails (DNS/timeout/5xx),
+    so a single unresolvable hostname degrades to the fallback instead
+    of breaking the whole lookup.
+    """
+    last_err: Exception | None = None
+    for url in NVD_HOSTS:
+        try:
+            return await client.get(url, params=params)
+        except httpx.HTTPError as exc:
+            last_err = exc
+    raise LookupError(f"NVD lookup failed on all hosts: {last_err}")
+
+
 async def lookup_cve(cve: str, use_cache: bool = True) -> dict:
     """Fetch a CVE from NVD (with local cache)."""
     cve = cve.strip().upper()
@@ -61,15 +86,15 @@ async def lookup_cve(cve: str, use_cache: bool = True) -> dict:
                 d["cached"] = True
                 return d
 
-    last_reset = time.time() - 55  # respect NVD rate limit
     try:
         async with httpx.AsyncClient(timeout=30) as client:
-            r = await client.get(NVD_API, params={"cveId": cve})
+            r = await _nvd_get(client, {"cveId": cve})
             if r.status_code == 404:
                 raise LookupError(f"CVE {cve} not found in NVD")
             r.raise_for_status()
             data = r.json()
     except httpx.HTTPError as exc:
+        # Includes HTTPStatusError (NVD 4xx/5xx) -> router maps to 502.
         raise LookupError(f"NVD lookup failed: {exc}")
 
     vulns = data.get("vulnerabilities", [])
@@ -193,7 +218,7 @@ async def audit_requirements(path: str) -> dict:
     async with httpx.AsyncClient(timeout=30) as client:
         for f in found:
             try:
-                r = await client.get(NVD_API, params={
+                r = await _nvd_get(client, params={
                     "keywordSearch": f["package"], "resultsPerPage": 5})
                 if r.status_code != 200:
                     continue
@@ -203,7 +228,7 @@ async def audit_requirements(path: str) -> dict:
                                  if d.get("lang") == "en"), "")
                     cves.append({"cve": v["id"], "package": f["package"],
                                  "title": desc})
-            except httpx.HTTPError:
+            except (httpx.HTTPError, LookupError):
                 continue
             await asyncio.sleep(6.2)  # NVD rate limit w/o API key
     return {"file": str(p), "packages": found,

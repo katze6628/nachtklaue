@@ -74,7 +74,7 @@ whole data store (tests use a temp dir).
 | `/api/tasks` | `/status` `/` (POST submit) `/{id}/cancel` `/control/{mode}` (pause/resume/stop/emergency) |
 | `/api/ai` | `/models` `/roles` `/chat` `/chat/stream` (SSE) `/history/{role}` `/usage` |
 | `/api/network` | scan submit/status/history, TShark capture (tool-gated) |
-| `/api/vuln` | CVE lookup (NVD), CVSS v3.1 calculator, inventory CRUD |
+| `/api/vuln` | CVE lookup (NVD v2.0, dual-host DNS fallback), CVSS v3.1 calculator, inventory CRUD |
 | `/api/web` | header audit, injection checks against lab targets |
 | `/api/windows`, `/api/linux` | read-only audits, hardening checklists, EID reference |
 | `/api/malware`, `/api/exploit` | static analysis (hash/strings/PE/ELF), CVE PoC framework |

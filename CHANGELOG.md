@@ -7,7 +7,21 @@
 
 ## [Unreleased / session] — 2026-12-17
 
+### Fixed
+- **CVE lookup always failed (502) when `api.nvd.nist.gov` did not resolve**
+  (sandbox DNS). `app/modules/vuln.py` now tries `NVD_HOSTS` in order —
+  `api.nvd.nist.gov/2.0/cves` → `services.nvd.nist.gov/rest/json/cves/2.0`
+  (identical v2.0 schema) — via a shared `_nvd_get()` used by both
+  `lookup_cve` and `audit_requirements`. Verified live: CVE-2021-44228
+  (Log4Shell) returns CVSS 10.0 CRITICAL + correct 3.1 vector; unknown
+  CVEs → clean 404. 3 stubbed regression tests added (no network).
+
 ### Verified (live, 2026-12-17)
+- **Phase 9 verification sweep: 40/40 endpoints OK, 0 failures**
+  (`scripts/verify_sweep.py`): system, AI, tasks, VM, network recon
+  (scope gate 403 verified), vuln (real NVD data), web/windows/linux
+  audits, malware/exploit/password (synthetic), forensics, adversary
+  (benign simulation), packets, reports.
 - **Network scan depths, live end-to-end** against `127.0.0.1` (in-scope):
   - `depth=quick` → pure async socket probe: 1 port open (8080),
     service `http-proxy`, no external binaries required.
@@ -17,7 +31,10 @@
     connect greeting — no fabricated banner data).
   - Out-of-scope target `8.8.8.8` → **403**
     `"outside authorised scope"` (scope gate enforced on scan submit).
-- **Full test suite: 56 passed** (`venv/bin/python -m pytest tests/ -q`).
+- **Hardware monitor live:** CPU (Ryzen 5 5600, 12 threads), RAM, GPU
+  (RX 7900 XTX, 68 °C, 20.8/24 GB VRAM) via `rocm-smi` + sysfs.
+- **Ollama auto-detect:** 11 models found, none hardcoded.
+- **Full test suite: 59 passed** (`venv/bin/python -m pytest tests/ -q`).
 
 ## [0.2.0] — 2026-12-17
 - **Packet Analyzer module** (`app/modules/packets.py`, `/api/packets`):

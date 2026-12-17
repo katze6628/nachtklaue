@@ -9,6 +9,19 @@
 
 ## 2026-12-17
 
+- **CVE lookup always failed with `LookupError: NVD lookup failed: [Errno -5]
+  No address associated with hostname`** (sweep saw 502 on every CVE).
+  - **Root cause:** `api.nvd.nist.gov` (the configured NVD v2.0 host) does
+    not resolve in this environment's DNS, while `services.nvd.nist.gov`
+    does — and it serves the identical v2.0 JSON schema. The lookup had a
+    single hardcoded host.
+  - **Status:** FIXED — `_nvd_get()` now tries `NVD_HOSTS` in order
+    (`api.nvd.nist.gov` → `services.nvd.nist.gov/rest/json/cves/2.0`) and
+    only raises when *all* hosts fail. Verified live: CVE-2021-44228
+    (Log4Shell) returns CVSS 10.0 CRITICAL with the correct 3.1 vector;
+    unknown CVEs return a clean 404. Three regression tests added
+    (`tests/test_security.py` §5a, stubbed HTTP — no network).
+
 - **Live scan verification: `venv/bin/python: No such file or directory`
   when parsing curl output, plus `HTTP 000` on a POST that had previously
   returned 200.**

@@ -27,7 +27,7 @@
 | Module | What actually works today | Tool-gated (reported as "not installed", never faked) |
 |---|---|---|
 | A. Network Recon | capability probe, scope gate, scan orchestration framework, TShark capture (if present) | nmap, arp-scan, tshark, tcpdump (not installed on host) |
-| B. Vulnerability Mgmt | CVSS v3.1 scoring (real, tested), CVE lookup via NVD API, remediation tracking | — |
+| B. Vulnerability Mgmt | CVSS v3.1 scoring (real, tested), CVE lookup via NVD API **with dual-host DNS fallback** (`api.nvd.nist.gov` → `services.nvd.nist.gov`, verified live 2026-12-17), remediation tracking | — |
 | C. Web Security | security-header audit, SQLi/XSS/CSRF/SSRF/path-traversal checks against lab targets (requests-level) | OWASP ZAP |
 | D. Windows / AD | hardening checklists, EID reference, AD assessment plan, Impacket readiness check | Impacket, BloodHound CE, Sysinternals, no Windows lab VM yet |
 | E. Linux Security | sshd_config review, SUID/SGID inventory, world-writable scan, service inventory, kernel knob audit, uid-0/empty-password baseline (pure /proc + /etc reads, read-only) | apt package-vuln feed (needs network source) |
