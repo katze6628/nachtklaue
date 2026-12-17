@@ -20,6 +20,8 @@ captures/*
 *.db
 *.pid
 *.log
+# local secrets (never committed)
+.nk_token
 # OS / editor
 .DS_Store
 *.swp
