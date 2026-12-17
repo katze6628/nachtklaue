@@ -60,14 +60,29 @@
 - **D-009**: *GPU monitoring via `rocm-smi` + sysfs.* **Decision:** probe
   `rocm-smi` (ROCm userspace) for VRAM/temperature/utilization, and
   `/sys/class/drm/card*/device/mem_info_vram_*` for absolute VRAM bytes;
-  on absence, report `gpu.available=false` with the error rather than
-  guessing. Verified live 2026-12-17 on this host (RX 7900 XTX:
-  `available=true`, VRAM + temperature populated; GPU temp can be `null`
-  on some driver builds — field is optional, never faked). A
-  radeontop/sysfs-only fallback for hosts without `rocm-smi` is queued
-  as T-307. *Rationale: no wrong numbers.*
+  on absence, fall back to **pure amdgpu sysfs** (hwmon temperature,
+  `gpu_busy_percent`, VRAM bytes, PCI-id SKU mapping) so monitoring works
+  on a stock Debian driver with no ROCm userspace. `GpuState.source`
+  records the provenance (`rocm-smi` | `sysfs`) so the UI is honest.
+  Verified live 2026-12-17 on this host (RX 7900 XTX: name refined from
+  rocm-smi's multi-SKU series string to `Radeon RX 7900 XTX` via PCI id
+  `1002:744C`; both probe paths return identical sensor data). 4 unit
+  tests. *Rationale: no wrong numbers, no single point of failure.*
 
 - **D-010**: *Localhost binding is the default and the rule.* Spec and
   D-016 defer public exposure. **Decision:** `host=127.0.0.1`, no CORS
   wildcard, WS on the same origin. *Rationale: security research tool on a
   desktop box; minimize attack surface.*
+
+- **D-011** (2026-12-17): *Package-vuln audit = authoritative apt data first,
+  online CVE enrichment second.* `apt list --upgradable` (the same source
+  `unattended-upgrades` trusts) is parsed read-only for `Candidate-Version
+  /<security>` rows → a zero-network, zero-root signal of "has a pending
+  security fix". On top, installed versions are queried against OSV
+  (`querybatch`, Debian ecosystem) for CVE ids + scores + descriptions, so
+  known CVEs without a local fix yet also surface. Deduped by source package
+  (apt row wins, enrichment merged in); the two signals are distinct:
+  *pending security upgrade* vs *tracked CVE, no local fix*. Network failure
+  never fails the audit — apt data is returned alone. *Rationale: no fake
+  CVE numbers, no apt-cache tricks, no root; graceful offline degradation;
+  read-only (`apt list` needs no privilege).*

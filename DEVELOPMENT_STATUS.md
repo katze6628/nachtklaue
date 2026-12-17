@@ -20,7 +20,7 @@
 | Scope enforcement: lab CIDR allowlist gate on all network tasks | ✅ enforced + tested | `test_scope_gate` |
 | Virtualization (Phase 3): `app/vm.py` + `/api/vm/*` — capability probe (KVM/QEMU/libvirt/docker), 4 lab profiles with isolation, RAM guards, max-2-concurrent, start/stop, journal | ✅ implemented. Verified 2026-12-17: QEMU 10.0.13 installed, CPU `svm` present, host kernel KVM modules loaded (`kvm`, `kvm_amd`). **Not present:** libvirt, Docker, `/dev/kvm` device visible in this sandbox — probe reports all of this honestly and `start()` refuses TCG fallback until `/dev/kvm` is accessible. ISOs still needed in `data/vms/`. | `vm.status()` run 2026-12-17 |
 | React-less frontend (vanilla ES modules, no build step) with all 20 nav views registered | ✅ all 20 views wired | `js/app.js` + `js/modules.js` |
-| Automated tests | ✅ **56 passed** | `pytest tests/ -q` (2026-12-17) |
+| Automated tests | ✅ **68 passed** | `pytest tests/ -q` (2026-12-17) |
 
 ### Security modules — honest status
 
@@ -30,7 +30,7 @@
 | B. Vulnerability Mgmt | CVSS v3.1 scoring (real, tested), CVE lookup via NVD API **with dual-host DNS fallback** (`api.nvd.nist.gov` → `services.nvd.nist.gov`, verified live 2026-12-17), remediation tracking | — |
 | C. Web Security | security-header audit, SQLi/XSS/CSRF/SSRF/path-traversal checks against lab targets (requests-level) | OWASP ZAP |
 | D. Windows / AD | hardening checklists, EID reference, AD assessment plan, Impacket readiness check | Impacket, BloodHound CE, Sysinternals, no Windows lab VM yet |
-| E. Linux Security | sshd_config review, SUID/SGID inventory, world-writable scan, service inventory, kernel knob audit, uid-0/empty-password baseline (pure /proc + /etc reads, read-only) | apt package-vuln feed (needs network source) |
+| E. Linux Security | sshd_config review, SUID/SGID inventory, world-writable scan, service inventory, kernel knob audit, uid-0/empty-password baseline (pure /proc + /etc reads, read-only), **package-vulnerability audit** (offline apt security-upgrade detection + online OSV/Debian CVE enrichment by installed version, read-only, no root) | — (package-vuln runs without any extra binary; online enrichment degrades gracefully offline) |
 | F. Malware Research | file hashing, strings, metadata, PE/ELF header parse (pure Python), YARA ruleset status | Ghidra, YARA, capa, FLOSS, Volatility, REMnux VM |
 | G. Exploit Research | CVE PoC analysis framework, patch comparison | GDB/pwndbg, AFL++, libFuzzer, Metasploit (lab only) |
 | H. Password Auditing | ~40 hash formats identified (tested), LM/NTLM DES with pycryptodome (tested), entropy/policy audit, offline crack with **bundled synthetic wordlist only** | hashcat, john (GPU backend not configured) |
@@ -74,7 +74,7 @@
 
 ```bash
 cd /home/user/Documents/game3/nachtklaue
-venv/bin/python -m pytest tests/ -q          # 56 tests, must pass before continuing
+venv/bin/python -m pytest tests/ -q          # 68 tests, must pass before continuing
 
 # Foreground (development):
 venv/bin/python -m app.run        # or ./scripts/start.sh

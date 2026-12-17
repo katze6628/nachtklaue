@@ -6,6 +6,18 @@
 >
 > Last updated: 2026-12-17.
 
+## 2026-12-17 — OSV (Open Source Vulnerabilities) for Debian package CVE data
+
+- **OSV** (`api.osv.dev`) is the Google Open Source Vulnerabilities API.
+  `POST https://api.osv.dev/v1/querybatch` takes a list of
+  `{package: {ecosystem: "Debian", name: <pkg>}, version: <ver>}` and
+  returns every matching vulnerability (CVE ids, CVSS scores, summaries)
+  **for that exact installed version** — no network of your own, no
+  `apt-cache` hacks, works for any package that has a CVE record.
+  This is how the Linux Security module enriches the offline apt
+  signal with concrete CVE identifiers even when no local fix is
+  published yet (T-308, D-011).
+
 ## 2026-12-17 — Host environment (STEP 1–7 of first execution)
 
 - **OS:** Debian GNU/Linux 13 (Trixie), kernel 6.12.x, X11 + KDE Plasma 6.

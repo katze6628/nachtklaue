@@ -19,7 +19,6 @@
 | T-317 | P1 | **VM enablement (host-admin, needs root):** `sudo usermod -aG kvm user`, place lab ISOs in `data/vms/`, start first VM (Kali) via `/api/vm/start`, verify isolated lab NIC | Developer | user unlocks root | code is DONE (T-301); this is pure host config |
 | T-306 | P2 | Tool Manager: install + verify nmap end-to-end scan → task → report | Security | apt access (root) |
 | T-307 | P3 | GPU probe fallback (sysfs-only / radeontop) if `rocm-smi` missing on another host | Research | — |
-| T-308 | P3 | apt package-vulnerability feed hook for Linux Security | Research | network |
 | T-309 | P2 | Windows 11 lab VM + SMB/NTLM/Kerberos baseline audit via module D | Developer | T-317, Win11 ISO |
 | T-310 | P3 | TypeScript conversion of frontend (optional, spec lists TS) | Developer | — |
 
@@ -43,13 +42,14 @@
 
 | ID | Task | Verified |
 |----|------|----------|
+| T-308 | **Linux package-vulnerability audit:** `linuxsec._package_vuln_audit` — offline apt security-upgrade detection (authoritative) + online OSV/Debian CVE enrichment by installed version (`querybatch`), deduped by source, offline-degrading; wired into `scan_linux` as `package_vuln` section + summary field | live 2026-12-17: 2416 pkgs, 41 pending security upgrades (CVE-enriched), 247 tracked-CVE/no-local-fix, no overlap; 5 new deterministic tests, suite 68 passed |
 | T-301 | Phase 3 virtualization management: `/api/vm/*` capability probe (KVM/QEMU/libvirt/docker), 4 lab profiles w/ isolation, RAM guards, max-2-concurrent, start/stop, journal | `vm.status()` 2026-12-17: QEMU 10.0.13 detected, `svm` flag, ~20 GB free; `start()` correctly refuses TCG fallback (no `/dev/kvm` in sandbox); code cleaned (os.kill stop path, `_now()`) |
 | T-303 | Docker Compose option: `Dockerfile` (python:3.13-slim, `app.run` CMD), `docker-compose.yml` (port bound 127.0.0.1:8080 only, host-gateway Ollama URL, 2 GB mem limit, data/reports/evidence volumes), `.dockerignore` | YAML validated 2026-12-17; live `docker compose up` needs Docker (not in sandbox) — optional per spec §7 |
 | T-304 | Reports HTML export: `/api/reports/generate?kind=…` renders real HTML from live module data | live 2026-12-17: `report-tools-*.html` produced (HTTP 200) |
 | T-305 | Log rotation: `RotatingFileHandler` on `data/logs/nachtklaue.log` (5 MB x 5), uvicorn loggers captured; new `app/run.py` launcher with `log_config=None`; `scripts/start.sh` gains `--daemon`/`--stop`; systemd unit uses launcher | live run 2026-12-17: uvicorn + `nkt.main` lines appear in the rotating file; clean start/stop |
 | T-302 | systemd **user** unit `nachtklaue.service` + `scripts/start.sh` (no root needed; `Restart=on-failure`, `MemoryMax=2G`) | files present; install = 1 `cp` + `systemctl --user enable --now` |
 | T-2xx | Fix unregistered views: `overview` + `system` now `registerView`ed in `js/app.js` | 20/20 NAV ids covered; JS balanced |
-| T-2xx | Security test suite (scope gate, CVSS, hash ID, header audit, DB round-trip) | 56 tests pass (packet tests added) |
+| T-2xx | Security test suite (scope gate, CVSS, hash ID, header audit, DB round-trip) | 68 tests pass (packet + package-vuln tests added) |
 | T-2xx | NTLMv1 48-hex identification + crack path fix | test pass |
 | T-2xx | **Full end-to-end verification:** backend→task engine→real Linux audit task (SUID/SGID, sshd, scope) completed in 75 ms with real data; GPU 68 °C / 20.8 GB VRAM live; Ollama 11 models auto-detected; pause/resume control verified | 2026-12-17, this session |
 | Phase 1 | Scaffold, venv, requirements, DB schema, Ollama auto-detect | running |

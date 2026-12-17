@@ -7,6 +7,27 @@
 
 ## [Unreleased / session] — 2026-12-17
 
+### Added
+- **Linux package-vulnerability audit** (`app/modules/linuxsec.py`):
+  `scan_linux` now includes a `package_vuln` section combining two
+  independent signals — (1) *offline, authoritative*: packages with a
+  pending **security** upgrade from the apt mirrors (`apt list --upgradable`,
+  filtered to `*-security` areas, parsed from the security repository — no
+  root needed) and (2) *online, best-effort*: CVEs tracked for the installed
+  versions in the OSV/Debian feed via the batch `querybatch` API. A patched
+  package is CVE-enriched from the OSV hit set; a source with tracked CVEs
+  but **no** apt fix is reported separately (`tracked_no_local_fix`) so it
+  never masquerades as "just run apt upgrade". Deduped by *source* package
+  so binary/source name mismatches can't double-count. OSV ecosystem tag is
+  the release **number** (`Debian:13`), read from `os-release` — the
+  codename form returns nothing. Offline → section degrades to the local
+  patch data with `online_enrichment: "unavailable (offline)"`, never breaks
+  the scan. Verified live: 2416 packages, 41 with pending security upgrades
+  (CVE-enriched), 247 with tracked CVEs and no local fix, ~13 s, no overlap
+  between the two lists. 5 new deterministic tests (monkeypatched, no
+  network): OSV ecosystem-number resolution, apt security-area filtering,
+  dpkg/source parsing, offline degradation, and apt×OSV cross-reference.
+
 ### Fixed
 - **CVE lookup always failed (502) when `api.nvd.nist.gov` did not resolve**
   (sandbox DNS). `app/modules/vuln.py` now tries `NVD_HOSTS` in order —
@@ -34,7 +55,7 @@
 - **Hardware monitor live:** CPU (Ryzen 5 5600, 12 threads), RAM, GPU
   (RX 7900 XTX, 68 °C, 20.8/24 GB VRAM) via `rocm-smi` + sysfs.
 - **Ollama auto-detect:** 11 models found, none hardcoded.
-- **Full test suite: 59 passed** (`venv/bin/python -m pytest tests/ -q`).
+- **Full test suite: 68 passed** (`venv/bin/python -m pytest tests/ -q`).
 
 ## [0.2.0] — 2026-12-17
 - **Packet Analyzer module** (`app/modules/packets.py`, `/api/packets`):

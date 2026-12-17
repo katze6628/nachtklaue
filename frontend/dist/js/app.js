@@ -225,7 +225,7 @@ function renderHardware(wrap, hw) {
         mem.swap_total_mb ? mb(mem.swap_used_mb) + " / " + mb(mem.swap_total_mb) : ""),
       card("GPU util", pct(g.use_pct), (g.name || "AMD RX 7900 XTX")),
       card("GPU temp", g.temp_c != null ? Math.round(g.temp_c) + "°C" : "—",
-        g.error ? "rocm-smi n/a" : "sensed"),
+        g.error ? g.error : (g.source === "sysfs" ? "sysfs fallback" : "sensed")),
       card("VRAM", g.vram_total_mb ? Math.round(g.vram_used_mb / 1024) + " / " + Math.round(g.vram_total_mb / 1024) + " GB" : "—",
         g.available ? "available" : (g.error || "not probed")),
       card("Disk /", pct(disk.used_pct),

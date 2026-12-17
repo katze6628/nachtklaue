@@ -18,9 +18,13 @@ import asyncio
 import json
 import os
 import pwd
+import re
 import socket
+import subprocess
 from datetime import datetime
 from pathlib import Path
+
+import httpx
 
 from app.database import SessionLocal, ScanResult, utcnow
 from app.modules.common import ToolMissing, require_tool, tool_available
@@ -34,6 +38,28 @@ def _read(path: str) -> str | None:
         return Path(path).read_text(errors="replace")
     except OSError:
         return None
+
+
+# Debian security release codename for display. Read from os-release so the
+# audit is portable across releases.
+def _debian_codename() -> str:
+    text = _read("/etc/os-release") or ""
+    m = re.search(r'VERSION_CODENAME="?([a-z0-9]+)"?', text)
+    if m:
+        return m.group(1)
+    m = re.search(r'VERSION_ID="?(\d+)"?', text)
+    return m.group(1) if m else "stable"
+
+
+# OSV's Debian ecosystem tag is the *major release number* (e.g. "Debian:13"),
+# not the codename ("Debian:trixie" returns nothing). Extract the number from
+# VERSION_ID (e.g. "13.0" -> "13"); fall back to the codename.
+def _debian_osv_ecosystem() -> str:
+    text = _read("/etc/os-release") or ""
+    m = re.search(r'VERSION_ID="?(\d+)', text)
+    if m:
+        return f"Debian:{m.group(1)}"
+    return f"Debian:{_debian_codename()}"
 
 
 def _sshd_audit() -> list[dict]:
@@ -222,6 +248,158 @@ def _accounts_audit() -> list[dict]:
     return findings
 
 
+def _dpkg_packages() -> list[dict]:
+    """Installed binary packages with their *source* package and version,
+    parsed from /var/lib/dpkg/status (world-readable, no root needed)."""
+    text = _read("/var/lib/dpkg/status") or ""
+    pkgs = []
+    for block in text.split("\n\n"):
+        pkg = ver = source = arch = None
+        for line in block.splitlines():
+            if line.startswith("Package:"):
+                pkg = line.split(":", 1)[1].strip()
+            elif line.startswith("Version:"):
+                ver = line.split(":", 1)[1].strip()
+            elif line.startswith("Source:"):
+                source = line.split(":", 1)[1].strip().split(" ")[0]
+            elif line.startswith("Architecture:"):
+                arch = line.split(":", 1)[1].strip()
+        if pkg and ver:
+            pkgs.append({"package": pkg, "version": ver,
+                         "source": source or pkg, "arch": arch})
+    return pkgs
+
+
+def _apt_security_upgrades() -> list[dict]:
+    """Packages with a pending *security* upgrade available from the apt
+    mirrors — an authoritative, fully offline 'a patch exists' signal."""
+    try:
+        p = subprocess.run(["apt", "list", "--upgradable"],
+                           capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    out = []
+    for line in p.stdout.splitlines():
+        # e.g. "libc-bin/stable-security 2.41-12+deb13u6 amd64 [upgradable from: 2.41-12+deb13u5]"
+        m = re.match(r"^([\w.+-]+)/([\w./+-]+)\s+([\d][\w.:+~-]*)\s+(\S+)\s+\[upgradable from:\s*([\d][\w.:+~-]*)\]", line)
+        if not m:
+            continue
+        name, area, new_ver, _arch, old_ver = m.groups()
+        if "security" not in area:
+            continue
+        out.append({"package": name, "current": old_ver,
+                    "fixed_in": new_ver, "area": area,
+                    "severity": "high",
+                    "recommendation": "apt upgrade " + name + " (security fix available)"})
+    return out
+
+
+_OSV_CHUNK = 100
+_OSV_TIMEOUT = 30.0
+
+
+async def _osv_debian_vulns(pkgs: list[dict]) -> dict[str, list[dict]]:
+    """Query OSV (Google) for Debian CVEs affecting the installed versions of
+    each *source* package. Returns {source_pkg: [cve entries]}.
+
+    OSV 'Debian' ecosystem versioning: a vuln entry with ``introduced 0`` and
+    no ``fixed`` event affects every version (Debian has not shipped a fix yet);
+    entries with a ``fixed`` event only affect older versions. We report the
+    raw list and let the caller decide severity from the local patch state.
+    """
+    codename = _debian_codename()
+    ecosystem = _debian_osv_ecosystem()
+    # dedup on source package (keep the max version seen)
+    by_src: dict[str, str] = {}
+    for p in pkgs:
+        s = p["source"]
+        if s not in by_src or p["version"] > by_src[s]:
+            by_src[s] = p["version"]
+
+    queries = [{"package": {"name": s, "ecosystem": ecosystem},
+                "version": v} for s, v in sorted(by_src.items())]
+    hits: dict[str, list[dict]] = {}
+    async with httpx.AsyncClient(timeout=_OSV_TIMEOUT) as client:
+        for i in range(0, len(queries), _OSV_CHUNK):
+            chunk = queries[i:i + _OSV_CHUNK]
+            try:
+                r = await client.post("https://api.osv.dev/v1/querybatch",
+                                      json={"queries": chunk})
+                r.raise_for_status()
+            except httpx.HTTPError:
+                break  # no more enrichment; local patch data still reported
+            for q, res in zip(chunk, r.json().get("results", [])):
+                vulns = res.get("vulns", [])
+                if vulns:
+                    hits[q["package"]["name"]] = [
+                        {"id": v.get("id"), "modified": v.get("modified", "")[:10]}
+                        for v in vulns]
+    return hits
+
+
+async def _package_vuln_audit() -> dict:
+    """Package-vulnerability section: offline apt security-upgrade detection
+    (authoritative 'patch available') cross-referenced with OSV/Debian CVE
+    enrichment (online, best-effort). Read-only, no root."""
+    codename = _debian_codename()
+    pkgs = await asyncio.to_thread(_dpkg_packages)
+    apt_sec = await asyncio.to_thread(_apt_security_upgrades)
+    osv = await _osv_debian_vulns(pkgs)
+    osv_by_src = {p["source"]: p for p in pkgs}
+
+    findings = []
+    patched_count = 0
+    patched_sources = set()
+    # 1) authoritative: security patch available but not installed
+    for a in apt_sec:
+        src = next((p["source"] for p in pkgs if p["package"] == a["package"]), a["package"])
+        patched_sources.add(src)
+        cves = osv.get(src, [])
+        finding = {
+            "check": "package-vuln",
+            "severity": "high",
+            "package": a["package"],
+            "current_version": a["current"],
+            "fixed_in": a["fixed_in"],
+            "cves": [c["id"] for c in cves[:8]],
+            "cve_source": "apt security feed (patch available)"
+                          + (" + OSV/Debian tracker" if cves else ""),
+            "recommendation": a["recommendation"],
+        }
+        findings.append(finding)
+        patched_count += 1
+
+    # 2) online-only knowledge: CVEs tracked for the source, but no local
+    #    security-upgrade pending (Debian may not have released a fix yet, or
+    #    the CVE is marked unimportant/won't-fix). Reported at lower severity,
+    #    clearly labelled, so it never masquerades as 'just run apt upgrade'.
+    unpatched = []
+    for src, cves in sorted(osv.items()):
+        if src in patched_sources:
+            continue
+        p = osv_by_src.get(src)
+        unpatched.append({
+            "source_package": src,
+            "installed_version": p["version"] if p else None,
+            "tracked_cves": [c["id"] for c in cves[:8]],
+            "cve_count": len(cves),
+            "note": "CVEs tracked in Debian/OSV for this package; no security "
+                    "upgrade currently offered by apt (fix may be pending, "
+                    "scheduled for a later release, or marked unimportant).",
+        })
+
+    section = {
+        "codename": codename,
+        "packages_installed": len(pkgs),
+        "packages_with_pending_security_upgrade": patched_count,
+        "packages_with_tracked_cves_no_local_fix": len(unpatched),
+        "patched_available": findings,
+        "tracked_no_local_fix": unpatched,
+        "online_enrichment": "osv.dev" if osv else "unavailable (offline)",
+    }
+    return section
+
+
 async def scan_linux() -> dict:
     report: dict = {
         "target": "local-host",
@@ -236,21 +414,35 @@ async def scan_linux() -> dict:
     report["sections"]["listening"] = await asyncio.to_thread(_listening_sockets)
     report["sections"]["kernel"] = await asyncio.to_thread(_kernel_hardening)
     report["sections"]["accounts"] = await asyncio.to_thread(_accounts_audit)
+    # Package-vulnerability audit: offline apt security-upgrade detection +
+    # online OSV/Debian CVE enrichment (best-effort, degrades cleanly offline).
+    try:
+        report["sections"]["package_vuln"] = await _package_vuln_audit()
+    except Exception as exc:  # noqa: BLE001 — must never break the scan
+        report["sections"]["package_vuln"] = {
+            "error": f"package-vuln audit failed: {exc}",
+            "packages_with_pending_security_upgrade": None,
+        }
 
     for section, rows in report["sections"].items():
         if isinstance(rows, list) and rows and isinstance(rows[0], dict) \
                 and "severity" in rows[0]:
             report["findings"] += rows
-        elif isinstance(rows, list):
-            pass  # inventory lists (suid, listening) reported as data
+        elif isinstance(rows, dict) and "patched_available" in rows:
+            report["findings"] += [
+                f for f in rows["patched_available"] if isinstance(f, dict)]
+        # inventory lists (suid, listening) reported as data
     counts = {}
     for f in report["findings"]:
         counts[f["severity"]] = counts.get(f["severity"], 0) + 1
+    pkg = report["sections"]["package_vuln"]
     report["summary"] = {
         "findings": len(report["findings"]), **counts,
         "suid_count": len(report["sections"]["suid_sgid"]),
         "world_writable_count": len(report["sections"]["world_writable"]),
         "listeners": len(report["sections"]["listening"]),
+        "packages_with_pending_security_upgrade":
+            pkg.get("packages_with_pending_security_upgrade"),
         "risk": "high" if counts.get("high", 0) + counts.get("critical", 0) else
                 "medium" if counts.get("medium", 0) else "low",
     }

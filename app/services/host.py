@@ -47,6 +47,7 @@ class GpuState:
     vram_used_mb: int | None = None
     vram_total_mb: int | None = None
     error: str = ""
+    source: str = "none"  # "rocm-smi" | "sysfs" | "none"
 
     def to_dict(self) -> dict:
         return {
@@ -55,6 +56,7 @@ class GpuState:
             "vram_used_mb": self.vram_used_mb,
             "vram_total_mb": self.vram_total_mb,
             "error": self.error,
+            "source": self.source,
         }
 
 
@@ -68,41 +70,145 @@ async def _run(cmd: list[str], timeout: float = 10.0) -> tuple[int, str, str]:
         return 124, "", str(exc)
 
 
-def _probe_rocm() -> GpuState:
-    rocm_smi = shutil.which("rocm-smi")
-    if not rocm_smi:
-        return GpuState(name="unknown", available=False, error="rocm-smi not found")
-    try:
-        rc, out, err = _run_sync_fallback([
-            rocm_smi, "--showproductname", "--showuse", "--showmemuse", "--showtemp"])
-        text = out + "\n" + err
-    except Exception as exc:  # noqa: BLE001
-        return GpuState(name="unknown", available=False, error=str(exc))
+def _probe_gpu() -> GpuState:
+    """GPU state: prefer rocm-smi (richest data); if the ROCm userspace is
+    absent, fall back to a pure sysfs read so monitoring still works on a
+    stock Debian driver (amdgpu) with no extra packages.
 
-    name = "unknown"
-    m = re.search(r"Card Series:\s*(.+)", text)
-    if m:
-        name = m.group(1).strip()
-    temp = use = None
-    vram_used = vram_total = None
-    m = re.search(r"Temperature \(Sensor edge\) \(C\):\s*([\d.]+)", text)
-    if m:
-        temp = float(m.group(1))
-    m = re.search(r"GPU use \(%\):\s*(\d+)", text)
-    if m:
-        use = float(m.group(1))
-    # VRAM: sysfs reports absolute bytes
-    mem_total = _read_sys("/sys/class/drm/card0/device/mem_info_vram_total")
-    mem_used = _read_sys("/sys/class/drm/card0/device/mem_info_vram_used")
-    if mem_total:
+    Returns a GpuState whose ``available`` is True whenever at least the
+    device is detected, and whose ``source`` records how we got the data
+    so the UI can show an honest 'rocm-smi' vs 'sysfs (fallback)' badge.
+    """
+    rocm_smi = shutil.which("rocm-smi")
+    if rocm_smi:
         try:
-            vram_total = int(mem_total) // (1024 * 1024)
-            if mem_used:
-                vram_used = int(mem_used) // (1024 * 1024)
+            rc, out, err = _run_sync_fallback([
+                rocm_smi, "--showproductname", "--showuse", "--showmemuse", "--showtemp"])
+            text = out + "\n" + err
+            name = "unknown"
+            m = re.search(r"Card Series:\s*(.+)", text)
+            if m:
+                name = m.group(1).strip()
+            temp = use = None
+            m = re.search(r"Temperature \(Sensor edge\) \(C\):\s*([\d.]+)", text)
+            if m:
+                temp = float(m.group(1))
+            m = re.search(r"GPU use \(%\):\s*(\d+)", text)
+            if m:
+                use = float(m.group(1))
+            vram_total, vram_used = _sysfs_vram_mb()
+            # rocm-smi sometimes reports a multi-model series string; if the
+            # PCI id is a known SKU, prefer the concrete model name.
+            name = _refine_name(name)
+            if name != "unknown" or temp is not None or use is not None:
+                return GpuState(name=name, available=True, temp_c=temp, use_pct=use,
+                                vram_used_mb=vram_used, vram_total_mb=vram_total,
+                                error="", source="rocm-smi")
+            # rocm-smi present but returned nothing useful -> fall through to sysfs
+        except Exception:  # noqa: BLE001
+            pass  # fall through to sysfs
+
+    return _probe_gpu_sysfs()
+
+
+def _refine_name(name: str) -> str:
+    """If a probe returned a generic/multi-model string, map the concrete SKU
+    from the amdgpu sysfs label or PCI device id."""
+    if name and name != "unknown":
+        label = _read_sys("/sys/class/drm/card0/label") or ""
+        if label and label not in ("card0", "amdgpu"):
+            return label
+        dev_id = _pci_device_id()
+        if dev_id and dev_id in _AMD_PCI_NAMES:
+            return _AMD_PCI_NAMES[dev_id]
+    return name
+
+
+def _pci_device_id() -> str:
+    uevent = _read_sys("/sys/class/drm/card0/device/uevent") or ""
+    for line in uevent.splitlines():
+        if line.startswith("PCI_ID="):
+            return line.split("=", 1)[1].split(" ")[0].lower().rsplit(":", 1)[-1]
+    return ""
+
+
+def _sysfs_vram_mb() -> tuple[int | None, int | None]:
+    total = _read_sys("/sys/class/drm/card0/device/mem_info_vram_total")
+    used = _read_sys("/sys/class/drm/card0/device/mem_info_vram_used")
+    try:
+        t = int(total) // (1024 * 1024) if total else None
+        u = int(used) // (1024 * 1024) if used else None
+        return t, u
+    except ValueError:
+        return None, None
+
+
+# PCI device IDs for common AMD Radeon GPUs (vendor 1002). Fallback name table
+# for hosts without a rocm-smi product-name string.
+_AMD_PCI_NAMES = {
+    "744c": "Radeon RX 7900 XTX",
+    "744d": "Radeon RX 7900 XT",
+    "73bf": "Radeon RX 7800 XT",
+    "73c0": "Radeon RX 7800 XT",
+    "74a0": "Radeon RX 7600",
+    "73ef": "Radeon RX 7700 XT",
+}
+
+
+def _list_dir(path: str) -> list[str]:
+    """Sorted entry names of a directory, or [] if missing/unreadable.
+    Isolated so tests can stub directory listing without touching the disk."""
+    try:
+        return sorted(p.name for p in Path(path).iterdir())
+    except OSError:
+        return []
+
+
+def _probe_gpu_sysfs() -> GpuState:
+    base = "/sys/class/drm/card0/device"
+    if _read_sys(f"{base}/mem_info_vram_total") is None and not _list_dir(f"{base}/hwmon"):
+        # No amdgpu card0 at all.
+        return GpuState(name="unknown", available=False,
+                        error="no amdgpu sysfs (card0) found and rocm-smi absent",
+                        source="sysfs")
+
+    # Name: prefer amdgpu's label, else map the PCI device id.
+    label = _read_sys("/sys/class/drm/card0/label") or ""
+    dev_id = _pci_device_id()
+    if label and label not in ("card0", "amdgpu"):
+        name = label
+    elif dev_id in _AMD_PCI_NAMES:
+        name = _AMD_PCI_NAMES[dev_id]
+    else:
+        name = f"AMD GPU ({dev_id})" if dev_id else "AMD GPU"
+
+    # Temperature: hwmon temp1_input is in millidegrees C.
+    temp = None
+    hwmon_dir = f"{base}/hwmon"
+    for hm in _list_dir(hwmon_dir):
+        t = _read_sys(f"{hwmon_dir}/{hm}/temp1_input")
+        if t:
+            try:
+                temp = round(int(t) / 1000.0, 1)
+                break
+            except ValueError:
+                continue
+
+    # Utilisation: amdgpu exposes gpu_busy_percent.
+    use = None
+    b = _read_sys(f"{base}/gpu_busy_percent")
+    if b:
+        try:
+            use = float(b)
         except ValueError:
             pass
-    return GpuState(name=name, available=True, temp_c=temp, use_pct=use,
-                    vram_used_mb=vram_used, vram_total_mb=vram_total)
+
+    vram_total, vram_used = _sysfs_vram_mb()
+    available = bool(name) or temp is not None or use is not None or vram_total is not None
+    err = "" if available else "amdgpu detected but exposed no readable sensors"
+    return GpuState(name=name, available=available, temp_c=temp, use_pct=use,
+                    vram_used_mb=vram_used, vram_total_mb=vram_total, error=err,
+                    source="sysfs")
 
 
 def _run_sync_fallback(cmd: list[str], timeout: float = 10.0) -> tuple[int, str, str]:
@@ -199,7 +305,7 @@ async def full_snapshot() -> dict:
     mem = _mem_info()
     disk = _disk_info()
     util = _cpu_util_percent()
-    gpu = await asyncio.to_thread(_probe_rocm)
+    gpu = await asyncio.to_thread(_probe_gpu)
     top = await asyncio.to_thread(_top_processes)
     return {
         "timestamp": time.time(),

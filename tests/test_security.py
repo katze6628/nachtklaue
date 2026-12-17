@@ -305,6 +305,78 @@ async def test_lookup_cve_returns_real_cvss_when_reachable():
 
 
 # --------------------------------------------------------------------------
+# 5b. GPU probe — sysfs fallback + name refinement (deterministic, monkeypatched)
+# --------------------------------------------------------------------------
+def test_gpu_probe_sysfs_fallback_reads_sensors(monkeypatch):
+    """When rocm-smi is absent, the probe must still return temperature,
+    utilisation, VRAM and a concrete model name from pure amdgpu sysfs."""
+    from app.services import host
+    fake_sysfs = {
+        "/sys/class/drm/card0/device/mem_info_vram_total": "25753026560",
+        "/sys/class/drm/card0/device/mem_info_vram_used": "21932539392",
+        "/sys/class/drm/card0/device/gpu_busy_percent": "42",
+        "/sys/class/drm/card0/device/uevent":
+            "PCI_ID=1002:744C\nPCI_SLOT_NAME=0000:2d:00.0\n",
+        "/sys/class/drm/card0/label": "amdgpu",
+        "/sys/class/drm/card0/device/hwmon/hwmon1/temp1_input": "55100",
+    }
+
+    def fake_read(path):
+        try:
+            return fake_sysfs[path]
+        except KeyError:
+            return None
+
+    monkeypatch.setattr(host, "_read_sys", fake_read)
+    monkeypatch.setattr(host.shutil, "which", lambda p: None)  # no rocm-smi
+    monkeypatch.setattr(host, "_list_dir",
+                        lambda path: ["hwmon1"] if path.endswith("/hwmon") else [])
+
+    st = host._probe_gpu()
+    assert st.available is True
+    assert st.source == "sysfs"
+    assert st.name == "Radeon RX 7900 XTX"      # mapped from PCI id 744C
+    assert st.temp_c == 55.1                    # millidegrees -> degrees
+    assert st.use_pct == 42.0
+    assert st.vram_total_mb == 24560
+    assert st.vram_used_mb == 21932539392 // (1024 * 1024)
+    assert st.error == ""
+
+
+def test_gpu_probe_reports_absent_when_no_card(monkeypatch):
+    """No amdgpu sysfs and no rocm-smi must yield an honest 'not available'."""
+    from app.services import host
+    monkeypatch.setattr(host, "_read_sys", lambda p: None)
+    monkeypatch.setattr(host.shutil, "which", lambda p: None)
+    monkeypatch.setattr(host, "_list_dir", lambda path: [])
+    st = host._probe_gpu()
+    assert st.available is False
+    assert st.source == "sysfs"
+    assert st.name == "unknown"
+
+
+def test_refine_name_maps_multi_model_series(monkeypatch):
+    """rocm-smi sometimes reports a multi-SKU series string; the concrete
+    PCI id must win."""
+    from app.services import host
+    monkeypatch.setattr(host, "_read_sys", lambda p: "PCI_ID=1002:73BF\n"
+                                                     if "uevent" in p else "amdgpu")
+    assert host._refine_name("Navi 32 [Radeon RX 7800 XT]") == "Radeon RX 7800 XT"
+    # Unknown PCI id leaves the given name untouched.
+    monkeypatch.setattr(host, "_read_sys", lambda p: "PCI_ID=1002:ffff\n"
+                                                     if "uevent" in p else "amdgpu")
+    assert host._refine_name("Some Card") == "Some Card"
+
+
+def test_gpu_state_dict_includes_source():
+    from app.services.host import GpuState
+    d = GpuState(name="x", available=True).to_dict()
+    assert d["source"] == "none"
+    d2 = GpuState(name="x", available=True, source="sysfs").to_dict()
+    assert d2["source"] == "sysfs"
+
+
+# --------------------------------------------------------------------------
 # 5. Async DB round-trip (one real persistence test)
 # --------------------------------------------------------------------------
 async def test_banner_probe_reads_greeting():
@@ -356,3 +428,107 @@ async def test_vulnerability_record_roundtrip():
     upd = await vuln.set_status("CVE-2026-1337", "fixed", note="patched")
     assert upd["status"] == "fixed"
     assert "patched" in upd["remediation"]
+
+
+# ===========================================================================
+# 6. Linux package-vulnerability audit (offline, deterministic via monkeypatch)
+# ===========================================================================
+import asyncio
+from app.modules import linuxsec
+
+
+def test_debian_osv_ecosystem_uses_release_number(monkeypatch):
+    # OSV tags Debian by release *number*, not codename ("Debian:13" not
+    # "Debian:trixie"); both must resolve from os-release.
+    monkeypatch.setattr(linuxsec, "_read", lambda p: (
+        'VERSION_ID="13.0"\nVERSION_CODENAME="trixie"\n' if p == "/etc/os-release" else None))
+    assert linuxsec._debian_osv_ecosystem() == "Debian:13"
+    assert linuxsec._debian_codename() == "trixie"
+    # fallback when VERSION_ID missing
+    monkeypatch.setattr(linuxsec, "_read", lambda p: (
+        'VERSION_CODENAME="bookworm"\n' if p == "/etc/os-release" else None))
+    assert linuxsec._debian_osv_ecosystem() == "Debian:bookworm"
+
+
+def test_apt_security_upgrades_only_flags_security_area(monkeypatch):
+    fake = (
+        "Listing...\n"
+        "libc-bin/stable-security 2.41-12+deb13u6 amd64 [upgradable from: 2.41-12+deb13u5]\n"
+        "vim/stable 2.41-1 amd64 [upgradable from: 2.40-1]\n"   # non-security: excluded
+    )
+    import subprocess
+    class P:
+        stdout, stderr = fake, ""
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: P())
+    res = linuxsec._apt_security_upgrades()
+    assert len(res) == 1
+    assert res[0]["package"] == "libc-bin"
+    assert res[0]["current"] == "2.41-12+deb13u5"
+    assert res[0]["fixed_in"] == "2.41-12+deb13u6"
+    assert "security" in res[0]["area"]
+
+
+def test_dpkg_packages_parsing(monkeypatch):
+    fake = (
+        "Package: libc6\n"
+        "Status: install ok installed\n"
+        "Architecture: amd64\n"
+        "Version: 2.41-12+deb13u5\n"
+        "Source: glibc (2.41-12+deb13u5)\n\n"
+        "Package: vim\n"
+        "Status: install ok installed\n"
+        "Architecture: amd64\n"
+        "Version: 2.40-1\n\n"
+    )
+    monkeypatch.setattr(linuxsec, "_read", lambda p: (
+        fake if p == "/var/lib/dpkg/status" else None))
+    pkgs = linuxsec._dpkg_packages()
+    assert {p["package"] for p in pkgs} == {"libc6", "vim"}
+    libc = next(p for p in pkgs if p["package"] == "libc6")
+    assert libc["source"] == "glibc"
+    assert libc["version"] == "2.41-12+deb13u5"
+    # source falls back to the package name when the field is absent
+    vim = next(p for p in pkgs if p["package"] == "vim")
+    assert vim["source"] == "vim"
+
+
+async def test_osv_debian_vulns_empty_offline(monkeypatch):
+    # with no network the OSV query must degrade to an empty dict, never raise
+    import httpx
+    async def fail_post(*a, **k):
+        raise httpx.ConnectError("offline")
+    monkeypatch.setattr(linuxsec.httpx.AsyncClient, "post", fail_post)
+    res = await linuxsec._osv_debian_vulns(
+        [{"source": "openssl", "version": "3.5.1-1"}])
+    assert res == {}
+
+
+def test_package_vuln_audit_cross_references_apt_and_osv(monkeypatch):
+    # authoritative patch (apt) is CVE-enriched (osv); a source with tracked
+    # CVEs but no apt fix is reported separately at no-fix.
+    async def fake_osv(pkgs):
+        return {
+            "glibc": [{"id": "DEBIAN-CVE-2026-1", "modified": "2026-01-01"}],
+            "openssl": [{"id": "DEBIAN-CVE-2026-2", "modified": "2026-01-02"}],
+        }
+    monkeypatch.setattr(linuxsec, "_osv_debian_vulns", fake_osv)
+    monkeypatch.setattr(linuxsec, "_dpkg_packages", lambda: [
+        {"package": "libc6", "version": "2.41-1", "source": "glibc", "arch": "amd64"},
+        {"package": "openssl", "version": "3.5-1", "source": "openssl", "arch": "amd64"},
+    ])
+    monkeypatch.setattr(linuxsec, "_apt_security_upgrades", lambda: [
+        {"package": "libc6", "current": "2.41-1", "fixed_in": "2.41-2",
+         "area": "stable-security", "severity": "high",
+         "recommendation": "apt upgrade libc6 (security fix available)"},
+    ])
+    sec = asyncio.run(linuxsec._package_vuln_audit())
+    # patched package carries its CVE
+    patch = next(f for f in sec["patched_available"] if f["package"] == "libc6")
+    assert "DEBIAN-CVE-2026-1" in patch["cves"]
+    assert patch["cve_source"].endswith("+ OSV/Debian tracker")
+    # openssl: tracked CVE but no apt fix -> separate no-fix list
+    assert sec["packages_with_tracked_cves_no_local_fix"] == 1
+    nfix = sec["tracked_no_local_fix"][0]
+    assert nfix["source_package"] == "openssl"
+    assert "DEBIAN-CVE-2026-2" in nfix["tracked_cves"]
+    assert sec["packages_with_pending_security_upgrade"] == 1
