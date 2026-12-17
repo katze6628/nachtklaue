@@ -57,10 +57,15 @@
   crash-recovery on startup. *Rationale: zero extra processes to supervise;
   restart-safe.*
 
-- **D-009**: *GPU monitoring via amd-smi only.* **Decision:** probe
-  `amd-smi` (ROCm userspace) for VRAM/temperature; on absence, report
-  `gpu.available=false` with the error rather than guessing. Fallback
-  (radeontop/sysfs) is queued as T-307. *Rationale: no wrong numbers.*
+- **D-009**: *GPU monitoring via `rocm-smi` + sysfs.* **Decision:** probe
+  `rocm-smi` (ROCm userspace) for VRAM/temperature/utilization, and
+  `/sys/class/drm/card*/device/mem_info_vram_*` for absolute VRAM bytes;
+  on absence, report `gpu.available=false` with the error rather than
+  guessing. Verified live 2026-12-17 on this host (RX 7900 XTX:
+  `available=true`, VRAM + temperature populated; GPU temp can be `null`
+  on some driver builds — field is optional, never faked). A
+  radeontop/sysfs-only fallback for hosts without `rocm-smi` is queued
+  as T-307. *Rationale: no wrong numbers.*
 
 - **D-010**: *Localhost binding is the default and the rule.* Spec and
   D-016 defer public exposure. **Decision:** `host=127.0.0.1`, no CORS
