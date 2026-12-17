@@ -11,7 +11,7 @@
 - **Malicious Code — OFFENSIVE module (own risk, hard-bound to the scope gate).**
   New module `app/modules/malicious_code.py` + `/api/malicious-code/*` routes + a
   dedicated frontend page (`modules.js` `viewMaliciousCode`, nav id
-  `maliciouscode`, "☠ Malicious Code · OFFENSIVE"). Exposes **29 genuinely
+  `maliciouscode`, "☠ Malicious Code · OFFENSIVE"). Exposes **24 genuinely
   functional** offensive capabilities — **no placeholders, no faked results**:
   each one either performs a REAL, bounded action on synthetic/local/in-process
   targets, or (for the four public ones) a REAL action against a real third-party

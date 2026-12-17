@@ -1,7 +1,7 @@
 """Malicious-code offensive module — consent gate + scope boundary tests.
 
 This module is the OFFENSIVE half of the "Public Hacking Mode" story. It exposes
-29 genuinely functional capabilities (ransomware, worm, virus, wiper, rootkit,
+24 genuinely functional capabilities (ransomware, worm, virus, wiper, rootkit,
 bootkit, persistence, cryptojacker, auto-exploit, exploit chains, botnet C2,
 DDoS, EDR/AV-kill, process injection, log-wipe, detection evasion, phishing,
 BAC, MFA-bypass) plus four PUBLIC-MODE capabilities that can target the open

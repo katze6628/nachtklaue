@@ -37,7 +37,7 @@
 | I. Forensics | evidence hashing + chain-of-custody JSONL, filesystem timeline (real), metadata extraction | The Sleuth Kit, Autopsy, plaso, Volatility 3 |
 | J. Adversary Emulation | benign in-memory/file telemetry simulations mapped to MITRE ATT&CK IDs (no host execution, no network) | — (by design) |
 | K. Malware Lab — confined **and** REAL-WORLD (own-risk) | **Confined:** genuinely functional malware behaviours on *synthetic* data only (worm virtual-FS replication, ransomware AES-256-GCM reversible, credential theft, keylogger/spyware local exfil, botnet C2 HMAC-framed loopback) in `data/malware_lab/`. **REAL-WORLD:** the same five behaviours operating on *real* local data — writes hard-confined to the project root, offline/loopback only, ransomware decrypts+restores byte-for-byte, credsteal read-only. Gated server-side (attest phrase → one-shot token → real 10 s countdown → one-shot run; forged/replayed = 403). | — (by design; defensive validation) |
-| L. Malicious Code — OFFENSIVE (own-risk, scope-gated) | 29 genuinely functional offensive capabilities, **no placeholders/fakes**: ransomware (AES-256-GCM, restorable), worm, virus (PE injection), wiper, rootkit, bootkit (MBR surgery on a project disk image), persistence/self-reinstall, cryptojacker, process injection, log-wipe/anti-forensics, detection evasion, auto-exploit + exploit chains, botnet C2, DDoS (bounded), EDR/AV-kill + Defender-disable, phishing kit, BAC mail, MFA-bypass. Local ones run on synthetic/local/in-process/loopback only; the 4 public ones (public-target probe, live path-trav+SQLi, bounded UDP flood, public phishing) require PUBLIC HACKING MODE and are `403 ScopeViolation` in the dispatcher **before any network I/O** while it is off. Double server-side consent: module gate (attest phrase → one-shot token → 15 s cooldown → one-shot run) + platform scope gate. | — (by design; operator-authorised offensive use) |
+| L. Malicious Code — OFFENSIVE (own-risk, scope-gated) | 24 genuinely functional offensive capabilities, **no placeholders/fakes**: ransomware (AES-256-GCM, restorable), worm, virus (PE injection), wiper, rootkit, bootkit (MBR surgery on a project disk image), persistence/self-reinstall, cryptojacker, process injection, log-wipe/anti-forensics, detection evasion, auto-exploit + exploit chains, botnet C2, DDoS (bounded), EDR/AV-kill + Defender-disable, phishing kit, BAC mail, MFA-bypass. Local ones run on synthetic/local/in-process/loopback only; the 4 public ones (public-target probe, live path-trav+SQLi, bounded UDP flood, public phishing) require PUBLIC HACKING MODE and are `403 ScopeViolation` in the dispatcher **before any network I/O** while it is off. Double server-side consent: module gate (attest phrase → one-shot token → 15 s cooldown → one-shot run) + platform scope gate. | — (by design; operator-authorised offensive use) |
 
 ## 2. Known problems / open items
 
@@ -93,7 +93,7 @@
   `rw_*` run kinds. 19-check live gate test
   (`tests/test_real_world_gate.sh`) + pytest coverage; suite then
   **112 passing**.
-- **Malicious Code — OFFENSIVE module (L) ✅ 2026-12-17**: 29 genuinely
+- **Malicious Code — OFFENSIVE module (L) ✅ 2026-12-17**: 24 genuinely
   functional offensive capabilities in `app/modules/malicious_code.py` —
   ransomware (real AES-256-GCM, restorable), self-propagating worm, virus
   (PE-section injection), wiper, rootkit (userspace hide), bootkit (real MBR
@@ -174,7 +174,7 @@ scope gate 403 on out-of-scope targets).
 ## Latest additions — 2026-12-17 (recovery note)
 
 1. **Module L — Malicious Code (OFFENSIVE)** (`app/modules/malicious_code.py`,
-   `/api/malicious-code/*`, frontend *Malicious Code* view): 29 genuinely
+   `/api/malicious-code/*`, frontend *Malicious Code* view): 24 genuinely
    functional offensive capabilities, **no placeholders, no fake results**
    (real AES-256-GCM ransomware that restores, real file-replicating worm,
    real PE-section-injection virus, real MBR-bootkit surgery on a project
