@@ -1,0 +1,70 @@
+# NACHTKLAUE — CHANGELOG
+
+> Append-most-recent-first. Ties to git where committed; session work is
+> listed until committed.
+>
+> Last updated: 2026-12-17.
+
+## [Unreleased / session] — 2026-12-17
+
+### Verified (live, 2026-12-17)
+- **Network scan depths, live end-to-end** against `127.0.0.1` (in-scope):
+  - `depth=quick` → pure async socket probe: 1 port open (8080),
+    service `http-proxy`, no external binaries required.
+  - `depth=full` → ICMP ping + async TCP connect + passive banner capture:
+    `method: icmp-ping + async tcp-connect + passive banner`; banner is
+    honestly empty for a raw-socket HTTP listener (uvicorn sends no
+    connect greeting — no fabricated banner data).
+  - Out-of-scope target `8.8.8.8` → **403**
+    `"outside authorised scope"` (scope gate enforced on scan submit).
+- **Full test suite: 56 passed** (`venv/bin/python -m pytest tests/ -q`).
+
+## [0.2.0] — 2026-12-17
+- **Packet Analyzer module** (`app/modules/packets.py`, `/api/packets`):
+  capture (tshark/tcpdump, tool-gated, scope-gated, `data/captures`) +
+  offline pure-Python pcap analysis (Ethernet/IPv4/IPv6/TCP/UDP/ICMP/DNS:
+  protocol hierarchy, per-flow conversations, top talkers). New
+  `tests/test_packets.py` (52 → 56 tests).
+- **Network module rewrite** (`app/modules/network.py`): real quick/full
+  scan depths (async socket probe, ICMP, passive banner), capability probe,
+  scan orchestration with scope gate; no faked capabilities.
+- **Log rotation (T-305):** `RotatingFileHandler` on `data/logs/nachtklaue.log`
+  (5 MB x 5, configurable via `log_max_bytes`/`log_backup_count`); uvicorn
+  loggers captured; `app/run.py` launcher with `log_config=None`.
+- **Deployment (Phase 8):** `Dockerfile` (python:3.13-slim),
+  `docker-compose.yml` (bound to 127.0.0.1:8080, host-gateway Ollama URL,
+  2 GB mem limit, data volumes), `.dockerignore`, systemd **user** unit
+  `nachtklaue.service`, `scripts/start.sh` (`--daemon`/`--stop`).
+- **Reports HTML export:** `/api/reports/generate` renders real HTML from
+  live module data (verified: `report-tools-*.html`, HTTP 200).
+- **VM module hardening** (`app/vm.py`): clean stop path (`os.kill`),
+  `_now()` helper, honest libvirt version reporting.
+- **Vuln API error mapping:** CVE not-found → 404, network failure → 502,
+  bad input → 400 (no more generic 500s from NVD lookup).
+- **Hardware broadcast** now sends the full snapshot over WebSocket.
+- **Overview + System Monitor views** registered in
+  `frontend/dist/js/app.js` (previously rendered the "not wired" stub).
+- **Repo hygiene:** `.gitignore` (Python, `data/`, `*.db`, logs, caches),
+  index cleaned of `__pycache__/` and live `data/*`, `.gitkeep` for data
+  dirs.
+- **Persistent memory docs** (spec §15): `DEVELOPMENT_STATUS.md`,
+  `TASK_QUEUE.md`, `ARCHITECTURE.md`, `DECISIONS.md`, `ERROR_LOG.md`,
+  `RESEARCH_LOG.md`, `CHANGELOG.md`.
+- **GPU probe fix verified live:** `rocm-smi` + sysfs VRAM returns
+  `available=True` for the RX 7900 XTX (earlier
+  `too many values to unpack` 500 is gone).
+- **56 automated tests pass.**
+
+## [0.1.0] — 2026-12-17 (commit `02afc63`)
+- Security test suite: scope gate, CVSS v3.1, hash identification,
+  security-header audit, DB round-trip.
+- Fixed NTLMv1 (48-hex) identification + DES crack path (pycryptodome,
+  parity bits forced).
+
+## [0.0.1] — 2026-12-17 (commit `c5b57ae`)
+- Phase 1 scaffold: project structure, Python 3.13 venv, `requirements.txt`,
+  SQLite schema (tasks, scan_results, vulnerabilities, virtual_machines,
+  security_tools, ai_messages), config/settings, Ollama service with model
+  auto-detection, WebSocket hub, task engine, 6 agent roles, and all ten
+  security modules (tool-gated), plus the vanilla-ES-module frontend with
+  the 20-view dashboard.
