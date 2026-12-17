@@ -18,7 +18,6 @@
 |----|----------|------|-----------|------|
 | T-317 | P1 | **VM enablement (host-admin, needs root):** `sudo usermod -aG kvm user`, place lab ISOs in `data/vms/`, start first VM (Kali) via `/api/vm/start`, verify isolated lab NIC | Developer | user unlocks root | code is DONE (T-301); this is pure host config |
 | T-306 | P2 | Tool Manager: install + verify nmap end-to-end scan → task → report | Security | apt access (root) |
-| T-307 | P3 | GPU probe fallback (sysfs-only / radeontop) if `rocm-smi` missing on another host | Research | — |
 | T-309 | P2 | Windows 11 lab VM + SMB/NTLM/Kerberos baseline audit via module D | Developer | T-317, Win11 ISO |
 | T-310 | P3 | TypeScript conversion of frontend (optional, spec lists TS) | Developer | — |
 
@@ -42,6 +41,7 @@
 
 | ID | Task | Verified |
 |----|------|----------|
+| T-307 | **GPU sysfs fallback:** `host._probe_gpu` falls back to pure amdgpu sysfs (hwmon temp, `gpu_busy_percent`, VRAM bytes, PCI-id SKU mapping) when `rocm-smi` is absent; `GpuState.source` records provenance (`rocm-smi` \| `sysfs`); frontend badge updated | 2026-12-17: 3 deterministic monkeypatched tests (sensors read, absent card, source in dict); live probe on this host returns `source: rocm-smi` |
 | T-308 | **Linux package-vulnerability audit:** `linuxsec._package_vuln_audit` — offline apt security-upgrade detection (authoritative) + online OSV/Debian CVE enrichment by installed version (`querybatch`), deduped by source, offline-degrading; wired into `scan_linux` as `package_vuln` section + summary field | live 2026-12-17: 2416 pkgs, 41 pending security upgrades (CVE-enriched), 247 tracked-CVE/no-local-fix, no overlap; 5 new deterministic tests, suite 68 passed |
 | T-301 | Phase 3 virtualization management: `/api/vm/*` capability probe (KVM/QEMU/libvirt/docker), 4 lab profiles w/ isolation, RAM guards, max-2-concurrent, start/stop, journal | `vm.status()` 2026-12-17: QEMU 10.0.13 detected, `svm` flag, ~20 GB free; `start()` correctly refuses TCG fallback (no `/dev/kvm` in sandbox); code cleaned (os.kill stop path, `_now()`) |
 | T-303 | Docker Compose option: `Dockerfile` (python:3.13-slim, `app.run` CMD), `docker-compose.yml` (port bound 127.0.0.1:8080 only, host-gateway Ollama URL, 2 GB mem limit, data/reports/evidence volumes), `.dockerignore` | YAML validated 2026-12-17; live `docker compose up` needs Docker (not in sandbox) — optional per spec §7 |

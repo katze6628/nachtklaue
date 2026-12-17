@@ -8,6 +8,19 @@
 ## [Unreleased / session] — 2026-12-17
 
 ### Added
+- **GPU sysfs fallback (T-307):** `app/services/host.py` `_probe_gpu` now
+  falls back to **pure amdgpu sysfs** (hwmon `temp1_input`,
+  `gpu_busy_percent`, `mem_info_vram_*`, PCI-id → concrete SKU name) when
+  `rocm-smi` is absent, so GPU monitoring works on a stock Debian driver
+  with no ROCm userspace. `GpuState.source` records provenance
+  (`rocm-smi` | `sysfs` | `none`) and the frontend System Monitor shows a
+  "sysfs fallback" badge. 3 deterministic monkeypatched tests (sensors,
+  absent card, source in dict). Live on this host: `source: rocm-smi`,
+  RX 7900 XTX name refined from the multi-SKU series string.
+- **README.md** (spec §15/§18 documentation): honest capability status
+  table, native + Docker install, systemd user service, verification
+  commands, security model (scope gate, read-only audits, synthetic data,
+  VM isolation), one-time VM enablement steps, project-memory file map.
 - **Linux package-vulnerability audit** (`app/modules/linuxsec.py`):
   `scan_linux` now includes a `package_vuln` section combining two
   independent signals — (1) *offline, authoritative*: packages with a
@@ -38,6 +51,13 @@
   CVEs → clean 404. 3 stubbed regression tests added (no network).
 
 ### Verified (live, 2026-12-17)
+- **End-to-end live verification against the running server** (uvicorn on
+  127.0.0.1:8080, single invocation): frontend served (index + `js/app.js`
+  200), `POST /api/linux/scan` → **HTTP 200 in ~14 s** with real data —
+  45 findings (41 high = pending security upgrades), 40 SUID, 14 listeners,
+  package_vuln: 2416 installed pkgs, 41 pending security upgrades
+  **CVE-enriched from osv.dev live**, 247 tracked-CVE/no-local-fix, risk
+  rating `high`. Ollama 11 models detected at startup.
 - **Phase 9 verification sweep: 40/40 endpoints OK, 0 failures**
   (`scripts/verify_sweep.py`): system, AI, tasks, VM, network recon
   (scope gate 403 verified), vuln (real NVD data), web/windows/linux

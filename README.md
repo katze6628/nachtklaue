@@ -1,0 +1,127 @@
+# NACHTKLAUE
+
+**Autonomous Cybersecurity Research Platform** — self-contained, localhost-only.
+
+NACHTKLAUE is a modular security research lab that runs on your own machine:
+persistent task orchestration, an agent command center backed by a local
+Ollama model, hardware-aware resource management, and a suite of security
+modules that integrate the industry-standard toolchain (nmap, hashcat, Ghidra,
+Volatility, …) — each module **probes for the tool it needs and reports
+readiness honestly** instead of inventing output.
+
+> Dark industrial. German precision. Cyber-cat branding. No fake results.
+
+---
+
+## What actually works today
+
+Honest status (details in [`DEVELOPMENT_STATUS.md`](DEVELOPMENT_STATUS.md)):
+
+| Area | Status |
+|---|---|
+| Backend (FastAPI, 16 API prefixes), SQLite persistence, task engine | ✅ working, 68 automated tests + 40/40 endpoint sweep |
+| Frontend dashboard (20 views, vanilla ES modules, no build step) | ✅ working |
+| Ollama integration (model auto-detect, streaming, 6 agent roles) | ✅ working |
+| Hardware monitoring (CPU/RAM/swap/disk + AMD GPU via rocm-smi **or** pure sysfs fallback) | ✅ working, live-verified |
+| Linux security audit (sshd, SUID/SGID, kernel, accounts, **package-vulnerability audit** with CVE enrichment) | ✅ working, read-only, no root |
+| Password auditing (hash identification, entropy, offline crack with bundled synthetic wordlist) | ✅ working (hashcat/john tool-gated for GPU) |
+| Network recon, web security, forensics timelines, adversary emulation (ATT&CK) | ✅ frameworks working; external tools tool-gated |
+| Virtualization management (KVM/QEMU profiles, isolation, RAM guards) | ✅ implemented; starting VMs needs host-admin steps (below) |
+
+Tool-gated capabilities (nmap, hashcat, Ghidra, YARA, TSK, Impacket, …)
+report `installed: false` in the Tool Manager until you install them —
+the platform never fakes their output.
+
+---
+
+## Requirements
+
+- Debian 13 (tested) or similar; Python 3.11+
+- ~1 GB disk for the project (venv + SQLite data)
+- Optional: Ollama + a model at `http://127.0.0.1:11434`
+  (AI Command Center degrades gracefully if absent)
+- Optional: AMD GPU with `rocm-smi` or the amdgpu kernel driver
+  (GPU monitor degrades to `available: false` otherwise)
+
+## Install (native, recommended)
+
+```bash
+git clone <this repo> nachtklaue && cd nachtklaue
+python3 -m venv venv
+venv/bin/pip install -r requirements.txt
+```
+
+Run:
+
+```bash
+# foreground
+./scripts/start.sh
+
+# or persistent systemd *user* service (no root needed):
+cp nachtklaue.service ~/.config/systemd/user/nachtklaue.service
+systemctl --user daemon-reload
+systemctl --user enable --now nachtklaue
+# survive logout:  loginctl enable-linger $USER
+```
+
+Open **http://127.0.0.1:8080/** — the UI is bound to localhost by design.
+
+### Docker Compose (optional)
+
+```bash
+docker compose up --build
+```
+
+`docker-compose.yml` binds the port to `127.0.0.1` only and reaches
+Ollama via `host-gateway`. The native install above is the primary path.
+
+## Verify
+
+```bash
+venv/bin/python -m pytest tests/ -q          # 68 tests
+venv/bin/python scripts/verify_sweep.py      # exercises all 40 endpoints
+```
+
+Exit code 0 on both means the platform is healthy.
+
+## Security model
+
+- **Scope gate:** every network-affecting operation is checked against the
+  lab allowlist in *Settings → Scope* (default: loopback + RFC1918).
+  Out-of-scope targets are rejected with 403 before any packet is sent.
+- **Read-only audits:** Linux security, password auditing and forensics
+  never modify the host.
+- **Synthetic data:** password cracking uses a bundled synthetic wordlist;
+  no real credentials are ever ingested.
+- **VM isolation:** lab profiles use isolated NICs, RAM guards and a
+  max-2-concurrent limit; malware analysis is intended for REMnux VMs,
+  never the host.
+- **Localhost binding** is the default; public exposure is deliberately
+  not a feature.
+
+## Enabling VMs (host-admin, one-time, needs sudo)
+
+```bash
+sudo usermod -aG kvm $USER        # then re-login
+# place lab ISOs in data/vms/  (Kali, Windows 11, REMnux, …)
+```
+
+Then use the *Virtual Machines* page (or `/api/vm/start`). The module
+refuses to boot in slow TCG fallback mode and reports exactly what it
+detected (KVM flag, QEMU version, libvirt, `/dev/kvm`) in *VM Status*.
+
+## Project memory
+
+| File | Purpose |
+|---|---|
+| `DEVELOPMENT_STATUS.md` | recovery entry point; verified state |
+| `TASK_QUEUE.md` | persistent task queue (done/queued/blocked/deferred) |
+| `ARCHITECTURE.md` | system design, API surface |
+| `DECISIONS.md` | numbered design decision log |
+| `RESEARCH_LOG.md` | host findings + external research |
+| `CHANGELOG.md` | release history |
+| `ERROR_LOG.md` | notable errors and fixes |
+
+## License
+
+MIT (project code). Integrated third-party tools keep their own licenses.

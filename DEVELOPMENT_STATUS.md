@@ -43,14 +43,18 @@
    user to the `kvm` group (`usermod -aG kvm user`) and place lab ISOs in
    `data/vms/`. The module itself is complete and verified (§1).
 2. **GPU monitoring uses `rocm-smi` + sysfs** — both present and verified
-   working on this host. If a future host lacks `rocm-smi`, the endpoint
-   degrades gracefully (`gpu.available: false`); a sysfs-only fallback
-   probe is queued (T-307).
-3. **No Docker Compose yet** (Phase 8). A systemd *user* unit
-   (`nachtklaue.service`) and `scripts/start.sh` are provided; install is
+   working on this host. If a future host lacks `rocm-smi`, the probe
+   degrades gracefully to **pure amdgpu sysfs** (hwmon temperature,
+   `gpu_busy_percent`, VRAM bytes, PCI-id SKU mapping) — implemented and
+   tested (T-307, D-009); `GpuState.source` records the provenance.
+3. **Deployment:** Docker Compose option ✅ (T-303: `Dockerfile`,
+   `docker-compose.yml` bound to 127.0.0.1:8080, `.dockerignore`) — live
+   `docker compose up` needs Docker, which is not installed in this
+   sandbox (optional per spec §7). The primary path is the systemd
+   *user* unit (`nachtklaue.service`) + `scripts/start.sh`; install is
    one command (see §4).
-4. **Reports module** generates text/JSON; HTML export is implemented via
-   `/api/reports/generate` (verified 2026-12-17) but no PDF export yet.
+4. **Reports module** generates text/JSON/HTML (HTML export verified
+   2026-12-17); no PDF export yet.
 5. **Log rotation** ✅ implemented (T-305): `data/logs/nachtklaue.log`
    rotated at 5 MB x 5 backups; uvicorn loggers captured too.
 6. Frontend has no build pipeline (intentional); no TypeScript yet —
@@ -68,7 +72,14 @@
   the integration contract and report readiness honestly.
 - Phase 7 ✅ (adversary emulation: benign ATT&CK telemetry simulations
   implemented; exploit research: CVE/PoC/patch framework implemented).
-- Phase 8/9 ⏳: Docker Compose, HTML reports, final verification sweep.
+- Phase 8 ✅ (Docker Compose option, HTML report export, log rotation,
+  systemd user unit — see §2).
+- Phase 9 ✅ **final verification sweep passed 2026-12-17**:
+  `scripts/verify_sweep.py` exercised **40/40 endpoints, 0 failures**
+  (scope gate 403 confirmed, tool-gated endpoints report readiness
+  honestly, read-only audits return real data). Remaining Phase 9
+  items are host-admin actions, not code: kvm group + ISOs (T-317),
+  tool installs (T-306).
 
 ## 4. How to run
 
@@ -96,9 +107,19 @@ UI: `http://127.0.0.1:8080/` (static served from `frontend/dist`, localhost-only
    the Virtual Machines page. Verify an isolated lab NIC. (T-317)
 2. **Install security tools** via the Tool Manager (nmap first) and verify a
    real end-to-end recon: task → scan → report, all inside lab scope. (T-306)
-3. **Final verification sweep** (Phase 9): re-run full test suite, exercise
-   every module endpoint, confirm scope + resource limits, write the
-   completion checklist. `scripts/verify_sweep.py` is the starting point.
+3. ~~Final verification sweep~~ ✅ **DONE 2026-12-17**:
+   `scripts/verify_sweep.py` → **40/40 endpoints, 0 failures**; plus a
+   live end-to-end run against the real server (frontend served, full
+   Linux audit → HTTP 200 in ~14 s with real CVE data). See
+   CHANGELOG "Verified (live)" for details.
+
+Remaining work is **host-admin / external**, not code (requires the user
+to unlock root or provide media):
+- T-317: `sudo usermod -aG kvm user` + lab ISOs → then start the first VM.
+- T-306 / T-311: install nmap (or other tools) via Tool Manager, then a
+  real out-of-loopback recon in an authorized lab scope.
+- T-309 / T-312 / T-313: Windows 11 VM, REMnux dynamic analysis,
+  hashcat GPU cracking — all downstream of the above.
 
 Completed in the same window (see CHANGELOG 0.2.0): Docker Compose option,
 HTML report export, log rotation (T-305), systemd user unit, Packet Analyzer
