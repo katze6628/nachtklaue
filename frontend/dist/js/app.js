@@ -28,6 +28,7 @@ const NAV = [
     { id: "packets", ico: "❑", label: "Packet Analyzer" },
     { id: "adversary", ico: "🐾", label: "Adversary Emulation" },
     { id: "malwarelab", ico: "🕸", label: "Malware Lab (confined)" },
+    { id: "malwarelabrw", ico: "☢", label: "Malware Lab · REAL-WORLD" },
   ]},
   { group: "Lab & Ops", items: [
     { id: "vms", ico: "▣", label: "Virtual Machines" },
@@ -45,6 +46,7 @@ const TITLES = {
   linux: "Linux Security", malware: "Malware Research", exploit: "Exploit Research",
   password: "Password Auditing", forensics: "Digital Forensics",
   adversary: "Adversary Emulation", malwarelab: "Malware Lab (Confined)",
+  malwarelabrw: "Malware Lab — REAL-WORLD (own risk)",
   vms: "Virtual Machines",
   tools: "Tool Manager", reports: "Reports", system: "System Monitor", settings: "Settings",
 };

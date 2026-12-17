@@ -440,15 +440,85 @@ async def mlab_run(body: MlabRunBody):
 
 @mlab_router.get("/runs")
 async def mlab_runs(kind: str = "all", limit: int = 25):
-    """List recorded lab runs (all malware-lab kinds)."""
+    """List recorded lab runs (all malware-lab kinds, synthetic + real-world)."""
     from sqlalchemy import select
     kinds = ("malware_lab_worm", "malware_lab_ransomware", "malware_lab_credsteal",
-             "malware_lab_spyware", "malware_lab_botnet")
+             "malware_lab_spyware", "malware_lab_botnet",
+             "rw_worm", "rw_ransomware", "rw_credsteal", "rw_spyware", "rw_botnet")
     async with SessionLocal() as s:
         res = await s.execute(
             select(ScanResult).where(ScanResult.kind.in_(kinds))
             .order_by(ScanResult.id.desc()).limit(limit))
         return {"runs": [r.to_dict() for r in res.scalars().all()]}
+
+
+# ---------------------------------------------------------------------------
+# Malware lab — REAL-WORLD mode (own-risk, local + offline, project-confined)
+#
+# Distinct from the confined synthetic runs: this operates on REAL local data.
+# Consent is enforced SERVER-SIDE, not just in the UI:
+#   GET  /real-world/disclaimer  -> exact text + version to read
+#   POST /real-world/arm         -> attest the phrase -> one-shot token
+#   POST /real-world/run         -> needs the token AND the 10s countdown to
+#                                   have elapsed; token is then consumed.
+# A forged/replayed request that skips the attestation or the wait is 403.
+# ---------------------------------------------------------------------------
+class RealWorldArmBody(BaseModel):
+    phrase: str = Field(min_length=2, max_length=120)
+    disclaimer_version: int = Field(default=1, ge=1)
+
+
+class RealWorldRunBody(BaseModel):
+    kind: str = Field(default="all", min_length=2, max_length=20)
+    token: str = Field(min_length=8, max_length=64)
+    # optional, project-confined target (for credsteal/spyware read-only scans)
+    target_dir: str | None = Field(default=None, min_length=2, max_length=500)
+    # per-capability sizing knobs (forwarded only if each runner accepts them)
+    n_files: int | None = Field(default=None, ge=1, le=64)
+    n_bots: int | None = Field(default=None, ge=1, le=32)
+    max_files: int | None = Field(default=None, ge=1, le=256)
+
+
+@mlab_router.get("/real-world/disclaimer")
+async def mlab_rw_disclaimer():
+    """The exact disclaimer text + version + attestation phrase + countdown."""
+    return malware_lab.real_world_disclaimer()
+
+
+@mlab_router.get("/real-world/capabilities")
+async def mlab_rw_capabilities():
+    """Menu of real-world (own-risk) capabilities available in this mode."""
+    return {"capabilities": malware_lab.real_world_capabilities(),
+            "safety": malware_lab._real_world_safety_block()}
+
+
+@mlab_router.post("/real-world/arm")
+async def mlab_rw_arm(body: RealWorldArmBody):
+    """Arm real-world mode after attestation (server-side gate, step 2)."""
+    res = malware_lab.real_world_arm(body.phrase, body.disclaimer_version)
+    if not res.get("ok"):
+        raise HTTPException(400, res.get("error", "arming failed"))
+    return res
+
+
+@mlab_router.post("/real-world/run")
+async def mlab_rw_run(body: RealWorldRunBody):
+    """Execute one real-world capability under the server-side consent gate.
+
+    Requires the valid one-shot arm token AND that >= 10 s have elapsed since
+    arming (a real countdown); the token is then consumed. Operates on real
+    local data but is hard-confined to the project directory and offline.
+    """
+    kwargs = {k: getattr(body, k) for k in
+              ("target_dir", "n_files", "n_bots", "max_files")
+              if getattr(body, k) is not None}
+    try:
+        return await malware_lab.real_world_run(body.kind.lower(), body.token,
+                                                **kwargs)
+    except PermissionError as exc:
+        raise HTTPException(403, str(exc))
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
 
 
 app.include_router(mlab_router)

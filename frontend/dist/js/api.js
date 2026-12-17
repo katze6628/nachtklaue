@@ -45,6 +45,18 @@ export const get = (path) => request(path);
 export const post = (path, body) => request(path, { method: "POST", body: body || {} });
 export const put = (path, body) => request(path, { method: "PUT", body: body || {} });
 
+// ---- Malware-lab REAL-WORLD mode (own-risk, server-side consent gate) ----
+// The gate is enforced on the backend: the UI only displays the disclaimer,
+// performs the attestation, honours the 10 s server countdown, and passes the
+// one-shot token back. A forged UI can never skip the countdown — that is a
+// backend concern. These helpers exist so modules.js does not build URLs by hand.
+export const getRealWorldDisclaimer = () => get("/malware-lab/real-world/disclaimer");
+export const getRealWorldCapabilities = () => get("/malware-lab/real-world/capabilities");
+export const armRealWorld = (phrase, disclaimer_version) =>
+  post("/malware-lab/real-world/arm", { phrase, disclaimer_version });
+export const runRealWorld = (kind, token, extra = {}) =>
+  post("/malware-lab/real-world/run", Object.assign({ kind, token }, extra));
+
 // ---- WebSocket: live hardware + task updates ---------------------------
 let ws = null;
 const wsSubs = new Map();

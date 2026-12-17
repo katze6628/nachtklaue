@@ -19,6 +19,7 @@ captures/*
 # runtime artifacts (never committed)
 *.db
 *.pid
+*.log
 # OS / editor
 .DS_Store
 *.swp

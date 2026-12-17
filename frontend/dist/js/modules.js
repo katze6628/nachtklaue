@@ -1035,6 +1035,210 @@ async function viewMalwareLab(el) {
 registerView("malwarelab", viewMalwareLab);
 
 // ===========================================================================
+// MALWARE LAB — REAL-WORLD mode (own-risk, local + offline, project-confined)
+//
+// A distinct, clearly-flagged mode that runs the SAME capabilities against
+// REAL local project files (and real local processes for the botnet) instead
+// of synthetic data. It is hard-confined to the project directory, offline,
+// and reversible where it writes. Access requires a SERVER-SIDE consent gate:
+//   1. read the exact disclaimer
+//   2. attest the phrase (POST /arm) -> one-shot token
+//   3. wait the REAL 10 s countdown (enforced on the backend, mirrored here)
+//   4. POST /run with the token (consumed; no replay)
+// The UI can display the countdown, but a forged UI that skips it is still
+// rejected by the backend — the gate is not cosmetic.
+// ===========================================================================
+async function viewMalwareLabRealWorld(el) {
+  head(el, "Malware Lab — REAL-WORLD (own risk)");
+  el.append(h("div", { class: "note", style: "border-left:3px solid var(--err);padding-left:10px" },
+    "REAL-WORLD mode runs these behaviours against REAL local files inside the " +
+    "project (and real local processes for the botnet). It is local-only, " +
+    "offline-only, hard-confined to the project directory, and reversible. " +
+    "Nothing leaves this machine. By running it you accept responsibility for " +
+    "what it reads and writes — at YOUR OWN RISK."));
+
+  let d = null;
+  const gate = h("div", { class: "panel", style: "border-color:var(--crimson)" });
+  el.append(gate);
+  try {
+    d = await get("/malware-lab/real-world/disclaimer");
+    gate.append(
+      h("h2", {}, "Consent gate (server-side, 3 steps)"),
+      h("div", { class: "note", style: "font-size:12.5px;color:var(--text-dim);line-height:1.7;white-space:pre-wrap;margin:8px 0" }, d.text),
+    );
+  } catch (e) { gate.append(h("div", { class: "empty" }, "disclaimer: " + e.message)); }
+
+  // capabilities + per-capability options
+  let rwCaps = [];
+  let rwSafety = {};
+  const capPanel = h("div", { class: "panel" });
+  el.append(capPanel);
+  try {
+    const r = await get("/malware-lab/real-world/capabilities");
+    rwCaps = Array.isArray(r.capabilities) ? r.capabilities : [];
+    rwSafety = r.safety || {};
+    capPanel.append(h("h2", {}, "Real-world capabilities"),
+      rwCaps.length ? h("table", {}, [
+        h("tr", {}, [h("th", {}, "Key"), h("th", {}, "Name"), h("th", {}, "Summary")]),
+        ...rwCaps.map((c) => h("tr", {}, [
+          h("td", { class: "mono" }, c.key), h("td", {}, c.name), h("td", {}, c.summary)]))
+      ]) : h("div", { class: "empty" }, "no capabilities"));
+    capPanel.append(h("div", { class: "note", style: "margin-top:10px" },
+      "Safety invariants: " + Object.entries(rwSafety).map(([k, v]) => `${k}=${v}`).join("  ·  ")));
+  } catch (e) { capPanel.append(h("div", { class: "empty" }, e.message)); }
+
+  // run form (consent-gated)
+  const form = h("div", { class: "panel" });
+  el.append(form);
+  form.append(h("h2", {}, "Run real-world capability"));
+  const capSel = h("select", { id: "mlr-kind" }, rwCaps.map((c) => h("option", {}, c.key)));
+  form.append(h("label", {}, "Capability"), capSel);
+
+  // per-capability optional parameters (shown when the selected kind needs them)
+  const optTarget = h("div", { id: "mlr-opt-target", style: "display:none" }, [
+    h("label", {}, "Target directory (inside the project, optional)"),
+    h("input", { id: "mlr-target", placeholder: "e.g. data/samples  (credsteal / spyware are read-only)" })]);
+  const optFiles = h("div", { id: "mlr-opt-files", style: "display:none" }, [
+    h("label", {}, "Files to encrypt (then restored)"),
+    h("input", { id: "mlr-nfiles", type: "number", value: "5", min: "1", max: "64" })]);
+  const optBots = h("div", { id: "mlr-opt-bots", style: "display:none" }, [
+    h("label", {}, "Real bot processes to spawn (loopback C2)"),
+    h("input", { id: "mlr-nbots", type: "number", value: "4", min: "1", max: "32" })]);
+  const optWorm = h("div", { id: "mlr-opt-worm", style: "display:none" }, [
+    h("label", {}, "Max files to replicate"),
+    h("input", { id: "mlr-maxfiles", type: "number", value: "40", min: "1", max: "64" })]);
+  form.append(optTarget, optFiles, optBots, optWorm);
+
+  function syncOpts() {
+    const k = capSel.value;
+    optTarget.style.display = (k === "credsteal" || k === "spyware") ? "" : "none";
+    optFiles.style.display = (k === "ransomware") ? "" : "none";
+    optBots.style.display = (k === "botnet") ? "" : "none";
+    optWorm.style.display = (k === "worm") ? "" : "none";
+  }
+  capSel.addEventListener("change", syncOpts);
+  syncOpts();
+
+  const phraseIn = h("input", { id: "mlr-phrase", type: "password",
+    placeholder: "type the attestation phrase shown above" });
+  const gateBtn = h("button", { class: "btn btn-danger", onclick: doRunRW }, "I accept — arm & run");
+  const statusLine = h("div", { id: "mlr-status", class: "note", style: "margin-top:10px" }, "");
+  form.append(
+    h("div", { class: "hr" }),
+    h("div", { style: "display:flex;gap:10px;align-items:flex-end;flex-wrap:wrap" }, [
+      h("div", { style: "flex:1;min-width:240px" }, [
+        h("label", {}, "Attestation (server-verified, not cosmetic)"),
+        phraseIn]),
+      gateBtn,
+    ]),
+    statusLine,
+  );
+  const out = h("div", { class: "panel" });
+  el.append(out);
+
+  // honour the SERVER countdown: wait until wait_until_utc (and a local floor)
+  function waitUntilMs(waitUntilUtc, floorMs) {
+    const now = Date.now();
+    let target = Date.parse(waitUntilUtc || "");
+    if (isNaN(target)) target = now + floorMs;
+    const floor = now + floorMs;
+    return Math.max(0, Math.max(target, floor) - now);
+  }
+
+  async function doRunRW() {
+    if (!d) { toast("disclaimer not loaded — cannot attest", "err"); return; }
+    const kind = capSel.value;
+    gateBtn.disabled = true;
+    statusLine.textContent = "arming real-world mode …";
+    let token = null, waitMs = 0;
+    try {
+      const arm = await post("/malware-lab/real-world/arm",
+        { phrase: phraseIn.value, disclaimer_version: d.disclaimer_version });
+      token = arm.token;
+      waitMs = waitUntilMs(arm.wait_until_utc, (arm.countdown_seconds || 10) * 1000);
+    } catch (e) {
+      gateBtn.disabled = false;
+      statusLine.textContent = "arm failed: " + e.message +
+        "  (the phrase and version are checked on the server)";
+      return;
+    }
+    // live server-authoritative countdown
+    const endAt = Date.now() + waitMs;
+    statusLine.textContent = "armed — real-world countdown (server-enforced):";
+    await new Promise((resolve) => {
+      const tick = () => {
+        const rem = Math.max(0, endAt - Date.now());
+        const s = Math.ceil(rem / 1000);
+        statusLine.textContent = "armed — running in " + s + " s (server enforces this gate)…";
+        if (rem <= 0) resolve(); else setTimeout(tick, 200);
+      };
+      tick();
+    });
+    statusLine.textContent = "countdown done — dispatching " + kind + " (own risk)…";
+    const body = { kind, token };
+    if (kind === "ransomware") body.n_files = parseInt(document.getElementById("mlr-nfiles").value, 10) || 5;
+    if (kind === "botnet") body.n_bots = parseInt(document.getElementById("mlr-nbots").value, 10) || 4;
+    if (kind === "worm") body.max_files = parseInt(document.getElementById("mlr-maxfiles").value, 10) || 40;
+    if (kind === "credsteal" || kind === "spyware") {
+      const td = document.getElementById("mlr-target").value.trim();
+      if (td) body.target_dir = td;
+    }
+    try {
+      const r = await post("/malware-lab/real-world/run", body);
+      out.innerHTML = "";
+      out.append(h("h2", {}, "REAL-WORLD result — " + (r.capability || kind)),
+        h("div", { class: "note", style: "color:var(--err);margin-bottom:8px" },
+          "mode=" + (r.mode || "real_world") + "  ·  risk: " + (r.risk || "USER'S OWN RISK")),
+        r.safety ? h("div", { class: "note", style: "margin-bottom:8px" },
+          "safety: " + Object.entries(r.safety).map(([k, v]) => `${k}=${v}`).join("  ·  ")) : null,
+        pre(r));
+      if (r.scan_id) toast("real-world run recorded (" + kind + ")", "ok");
+      statusLine.textContent = "done (" + kind + ") — token consumed; re-arm to run again.";
+      loadRuns();
+    } catch (e) {
+      out.innerHTML = "";
+      out.append(h("div", { class: "empty" }, "run: " + e.message));
+      statusLine.textContent = "run blocked/failed: " + e.message;
+    } finally {
+      gateBtn.disabled = false;
+    }
+  }
+
+  // shared run history (both modes record rows)
+  const histPanel = h("div", { class: "panel" });
+  el.append(histPanel);
+  histPanel.append(h("h2", {}, "Run history (all lab runs)"));
+  const histBox = h("div");
+  histPanel.append(histBox);
+  async function loadRuns() {
+    histBox.innerHTML = "";
+    try {
+      const { runs } = await get("/malware-lab/runs?limit=15");
+      if (!runs.length) { histBox.append(h("div", { class: "empty" }, "no runs yet")); return; }
+      const rows = runs.map((r) => {
+        const d2 = r.data || {};
+        const key = (r.kind || "").replace("malware_lab_", "").replace(/^rw_/, "RW·");
+        const metric = (d2.nodes_infected != null ? `nodes ${d2.nodes_infected}`
+          : d2.files_encrypted != null ? `files ${d2.files_encrypted}`
+          : d2.credentials_harvested != null ? `creds ${d2.credentials_harvested}`
+          : d2.total_keys != null ? `keys ${d2.total_keys}`
+          : d2.bots_connected != null ? `bots ${d2.bots_connected}`
+          : d2.dirs_infected != null ? `dirs ${d2.dirs_infected}` : "—");
+        return h("tr", {}, [
+          h("td", { class: "mono" }, (r.started_at || "").slice(5, 19)),
+          h("td", { class: "mono" }, key),
+          h("td", { class: "mono" }, metric),
+          h("td", {}, statusBadge(r.status)),
+        ]);
+      });
+      histBox.append(table(["Started", "Kind", "Metric", "Status"], rows));
+    } catch { /* none yet */ }
+  }
+  loadRuns();
+}
+registerView("malwarelabrw", viewMalwareLabRealWorld);
+
+// ===========================================================================
 // register core views
 // ===========================================================================
 registerView("ai", viewAI);

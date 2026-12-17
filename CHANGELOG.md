@@ -8,6 +8,39 @@
 ## [Unreleased / session] — 2026-12-17
 
 ### Added
+- **Malware Lab — REAL-WORLD mode (own risk, local + offline, project-confined).**
+  A second, explicitly-gated mode of the Malware Lab: the same five
+  genuinely functional behaviours (worm / ransomware / credential theft /
+  keylogger+spyware / botnet C2) now operating on **real local data** instead
+  of synthetic data, for defensive validation of the operator's own
+  detection & response on their **own machine**. Distinct from the confined
+  synthetic runs in ONE respect only — the data is real. Guarantees (enforced
+  in code, not just stated):
+    * **LOCAL ONLY** — `_rw_confine()` hard-verifies every path stays under
+      `PROJECT_ROOT`; nothing outside the project is ever read or written.
+    * **OFFLINE ONLY / NO THIRD PARTY** — no egress, no DNS; the botnet C2
+      still binds loopback `127.0.0.1` only.
+    * **RANSOMWARE IS REVERSIBLE** — encrypts real project files (real
+      AES-256-GCM) then DECRYPTS & restores them **byte-for-byte** in the same
+      run; a live test proves it (no `.locked` files left, hash-verified).
+    * **CREDSTEAL / SPYWARE READ-ONLY** — scan operator-supplied targets
+      without modifying them (hash-verified unchanged).
+  **Consent is enforced SERVER-SIDE, not just in the UI.** Flow:
+  `GET /real-world/disclaimer` (exact text + version) →
+  `POST /real-world/arm` (attest phrase → one-shot token) →
+  `POST /real-world/run` (requires the valid token **AND** that ≥ 10 s have
+  elapsed since arming, then consumes the token). A forged/replayed request
+  that skips the attestation or the wait is `403`. The frontend
+  (`viewMalwareLabRW`, nav id `malwarelabrw`) mirrors this: visible
+  disclaimer + a **live 10 s countdown** animation, but the backend is the
+  authority (bypassing the UI cannot bypass the gate).
+  New endpoints: `/api/malware-lab/real-world/{disclaimer,arm,run,capabilities}`.
+  Also fixed: `/api/malware-lab/runs` now **includes the `rw_*` kinds** so
+  real-world runs appear in the UI history alongside the synthetic ones
+  (regression test added). 19-check live end-to-end gate test
+  (`tests/test_real_world_gate.sh`: countdown timeout, one-shot/replay,
+  read-only, ransomware restore, path-escape containment, regression) plus
+  pytest coverage; suite is now **112 passing**.
 - **Malware Lab (module K) — confined, offline malware functionality.**
   New module `app/modules/malware_lab.py` + `/api/malware-lab/*` routes + a
   dedicated frontend page (`modules.js` `viewMalwareLab`, nav id

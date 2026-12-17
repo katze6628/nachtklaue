@@ -19,8 +19,8 @@
 | Hardware monitoring: CPU/RAM/swap/disk from /proc; AMD GPU via `rocm-smi` + sysfs VRAM (verified working on this host) | ✅ real | `app/services/host.py`, `/api/system/hardware` |
 | Scope enforcement: lab CIDR allowlist gate on all network tasks | ✅ enforced + tested | `test_scope_gate` |
 | Virtualization (Phase 3): `app/vm.py` + `/api/vm/*` — capability probe (KVM/QEMU/libvirt/docker), 4 lab profiles with isolation, RAM guards, max-2-concurrent, start/stop, journal | ✅ implemented. Verified 2026-12-17: QEMU 10.0.13 installed, CPU `svm` present, host kernel KVM modules loaded (`kvm`, `kvm_amd`). **Not present:** libvirt, Docker, `/dev/kvm` device visible in this sandbox — probe reports all of this honestly and `start()` refuses TCG fallback until `/dev/kvm` is accessible. ISOs still needed in `data/vms/`. | `vm.status()` run 2026-12-17 |
-| React-less frontend (vanilla ES modules, no build step) with all 20 nav views registered | ✅ all 20 views wired | `js/app.js` + `js/modules.js` |
-| Automated tests | ✅ **68 passed** | `pytest tests/ -q` (2026-12-17) |
+| React-less frontend (vanilla ES modules, no build step) with all 21 nav views registered (incl. Malware Lab REAL-WORLD) | ✅ all 21 views wired | `js/app.js` + `js/modules.js` |
+| Automated tests | ✅ **112 passed** | `pytest tests/ -q` (2026-12-17) |
 
 ### Security modules — honest status
 
@@ -36,7 +36,7 @@
 | H. Password Auditing | ~40 hash formats identified (tested), LM/NTLM DES with pycryptodome (tested), entropy/policy audit, offline crack with **bundled synthetic wordlist only** | hashcat, john (GPU backend not configured) |
 | I. Forensics | evidence hashing + chain-of-custody JSONL, filesystem timeline (real), metadata extraction | The Sleuth Kit, Autopsy, plaso, Volatility 3 |
 | J. Adversary Emulation | benign in-memory/file telemetry simulations mapped to MITRE ATT&CK IDs (no host execution, no network) | — (by design) |
-| K. Malware Lab (confined) | **genuinely functional malware behaviours on synthetic data only**: self-propagating worm (virtual-FS replication + infection chain), ransomware (real AES-256-GCM encrypt→decrypt, reversibility proven), automatic credential theft (pattern matching over synthetic stores), keylogger/spyware (buffered keystroke capture + local exfil to sandbox inbox), botnet C2 (HMAC-framed, loopback/in-process). All writes confined to `data/malware_lab/`; botnet binds 127.0.0.1; **offline, no third party** | — (by design; defensive validation) |
+| K. Malware Lab — confined **and** REAL-WORLD (own-risk) | **Confined:** genuinely functional malware behaviours on *synthetic* data only (worm virtual-FS replication, ransomware AES-256-GCM reversible, credential theft, keylogger/spyware local exfil, botnet C2 HMAC-framed loopback) in `data/malware_lab/`. **REAL-WORLD:** the same five behaviours operating on *real* local data — writes hard-confined to the project root, offline/loopback only, ransomware decrypts+restores byte-for-byte, credsteal read-only. Gated server-side (attest phrase → one-shot token → real 10 s countdown → one-shot run; forged/replayed = 403). | — (by design; defensive validation) |
 
 ## 2. Known problems / open items
 
@@ -80,6 +80,18 @@
   data inside `data/malware_lab/`**. Never touches the host or any
   third-party system. 25 dedicated tests + UI page (modules.js
   `viewMalwareLab`).
+- **Malware Lab — REAL-WORLD mode ✅ 2026-12-17**: the same five
+  behaviours re-targeted at **real local data**, for defensive validation
+  of the operator's own detection/response on their own machine.
+  Gated server-side (attest phrase → one-shot token → real 10 s
+  countdown → one-shot run; forged/replayed = 403), hard-confined to the
+  project root, offline/loopback only; ransomware decrypts+restores
+  byte-for-byte, credsteal is read-only. New `/api/malware-lab/real-world/*`
+  routes, new UI page (modules.js `viewMalwareLabRW`, nav id
+  `malwarelabrw`), and `/api/malware-lab/runs` now also lists the
+  `rw_*` run kinds. 19-check live gate test
+  (`tests/test_real_world_gate.sh`) + pytest coverage; suite now
+  **112 passing**.
 - Phase 8 ✅ (Docker Compose option, HTML report export, log rotation,
   systemd user unit — see §2).
 - Phase 9 ✅ **final verification sweep passed 2026-12-17**:
@@ -93,7 +105,7 @@
 
 ```bash
 cd /home/user/Documents/game3/nachtklaue
-venv/bin/python -m pytest tests/ -q          # 98 tests, must pass before continuing
+venv/bin/python -m pytest tests/ -q          # 112 tests, must pass before continuing
 
 # Foreground (development):
 venv/bin/python -m app.run        # or ./scripts/start.sh
