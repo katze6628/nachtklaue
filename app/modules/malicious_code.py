@@ -648,7 +648,7 @@ async def cryptojacker(duration_s: float = 2.0, cpu_budget_pct: float = 80.0) ->
     best = b""
     while time.monotonic() - start < float(duration_s):
         try:
-            from Crypto.Protocol import scrypt
+            from Crypto.Protocol.KDF import scrypt
             best = scrypt(b"payload-%d" % rounds, salt, 16, N=2**12, r=8, p=1)
             rounds += 1
             iters += 1

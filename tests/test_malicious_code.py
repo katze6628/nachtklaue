@@ -223,6 +223,48 @@ def test_public_mode_on_lifts_scope_gate_only_for_gate_state(client):
 
 
 # ---------------------------------------------------------------------------
+# REGRESSION: cryptojacker must burn REAL scrypt proof-of-work CPU.
+#
+# Guards a real bug that shipped in module L: the runner imported scrypt with
+# ``from Crypto.Protocol import scrypt`` (wrong path -> ModuleNotFoundError on
+# every iteration). Because the loop's ``except`` branch ALSO increments
+# ``rounds``, the broken code still reported ``poow_rounds > 0`` — but it ran
+# NO real work: ``best`` stayed empty (so ``last_hash == sha256(b"")``) and
+# ``cpu_seconds_consumed`` was ~0. The assertions below are the ones that
+# actually separate real PoW from the empty-hash/fake-rounds failure mode, so
+# this test FAILS under the bug and PASSES with the correct import
+# (``from Crypto.Protocol.KDF import scrypt``).
+# ---------------------------------------------------------------------------
+async def test_cryptojacker_performs_real_scrypt_pow():
+    """Directly exercise the runner's proof-of-work: it must consume measurable
+    CPU and produce a non-empty real hash — NOT the empty-string hash that the
+    broken import silently left behind."""
+    import hashlib
+    empty_sha256 = hashlib.sha256(b"").hexdigest()
+    r = await mc.cryptojacker(duration_s=0.4)
+    # the envelope is present (capability tagged, offensive mode, safety block)
+    assert r.get("capability") == "cryptojacker"
+    assert r.get("mode") == "offensive"
+    # it really iterated
+    assert r.get("poow_rounds", 0) > 0
+    # THE discriminator: a real scrypt output was captured. Under the bug,
+    # ``best`` never changed from b"" so last_hash == sha256(b"").
+    assert r.get("last_hash") != empty_sha256, (
+        "last_hash equals sha256('') -> no real scrypt output was produced "
+        "(broken scrypt import swallowed the PoW into the except branch)")
+    # last_hash must be a real 64-char hex digest
+    assert isinstance(r.get("last_hash"), str)
+    assert len(r.get("last_hash")) == 64
+    assert all(c in "0123456789abcdef" for c in r.get("last_hash"))
+    # it consumed measurable CPU (the bug burned ~0; real scrypt is ~1x wall)
+    assert r.get("cpu_seconds_consumed", 0) > 0.1, (
+        f"cpu_seconds_consumed={r.get('cpu_seconds_consumed')} is too low — "
+        "the proof-of-work is not really executing")
+    # the record was persisted (proves the full runner, incl. _record, ran)
+    assert r.get("scan_id") is not None
+
+
+# ---------------------------------------------------------------------------
 # end-to-end: consent -> gate -> real LOCAL execution (fully offline, safe)
 # ---------------------------------------------------------------------------
 def test_local_capability_runs_end_to_end(client, tmp_path):
