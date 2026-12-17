@@ -18,10 +18,11 @@ DATA_DIR = Path(_DATA_DIR_ENV).resolve() if _DATA_DIR_ENV else PROJECT_ROOT / "d
 REPORTS_DIR = PROJECT_ROOT / "reports"
 EVIDENCE_DIR = PROJECT_ROOT / "evidence"
 LOGS_DIR = DATA_DIR / "logs"
+CAPTURES_DIR = DATA_DIR / "captures"
 DB_PATH = DATA_DIR / "nachtklaue.db"
 SETTINGS_PATH = DATA_DIR / "settings.json"
 
-for _d in (DATA_DIR, REPORTS_DIR, EVIDENCE_DIR, LOGS_DIR):
+for _d in (DATA_DIR, REPORTS_DIR, EVIDENCE_DIR, LOGS_DIR, CAPTURES_DIR):
     _d.mkdir(parents=True, exist_ok=True)
 
 
@@ -83,6 +84,10 @@ class Settings:
         self.worker_ram_mb_max = _env("worker_ram_mb_max", 8192)
         self.max_vms_concurrent = _env("max_vms_concurrent", 2)
 
+        # Log rotation (T-305)
+        self.log_max_bytes = _env("log_max_bytes", 5 * 1024 * 1024)   # 5 MB per file
+        self.log_backup_count = _env("log_backup_count", 5)           # keep 5 rotated files
+
         # AI
         self.ai_temperature = _env("ai_temperature", 0.3)
         self.ai_context = _env("ai_context", 8192)
@@ -112,6 +117,8 @@ class Settings:
             "worker_cpu_percent_max": self.worker_cpu_percent_max,
             "worker_ram_mb_max": self.worker_ram_mb_max,
             "max_vms_concurrent": self.max_vms_concurrent,
+            "log_max_bytes": self.log_max_bytes,
+            "log_backup_count": self.log_backup_count,
             "ai_temperature": self.ai_temperature,
             "ai_context": self.ai_context,
             "ai_default_model": self.ai_default_model,

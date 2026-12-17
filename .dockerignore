@@ -1,0 +1,19 @@
+# Keep the Docker build context lean.
+venv/
+.venv/
+__pycache__/
+*.pyc
+data/
+reports/
+evidence/
+logs/
+.git/
+.gitignore
+*.md
+nachtklaue.service
+Dockerfile
+docker-compose.yml
+.dockerignore
+*.log
+.pytest_cache/
+.coverage

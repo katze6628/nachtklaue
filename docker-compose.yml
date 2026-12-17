@@ -1,0 +1,35 @@
+# NACHTKLAUE — Docker Compose option (spec §7: native install is primary,
+# Docker Compose is the optional deployment).
+#
+# The port is published on 127.0.0.1 ONLY, preserving the localhost-only
+# default (spec §7 / §16). To expose it elsewhere, change the target
+# address deliberately.
+#
+# Usage:
+#   docker compose up --build -d
+#   docker compose logs -f
+#   docker compose down
+services:
+  nachtklaue:
+    build: .
+    image: nachtklaue:latest
+    container_name: nachtklaue
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - ./data:/app/data          # sqlite db, logs, captures, vm disk dir
+      - ./reports:/app/reports     # generated HTML reports
+      - ./evidence:/app/evidence   # malware/forensics evidence (never bridge)
+    environment:
+      - NKT_HOST=0.0.0.0           # container listens on all; host binds 127.0.0.1
+      - NKT_PORT=8080
+      # Ollama runs on the HOST — reach it via the host gateway.
+      - NKT_OLLAMA_URL=${NKT_OLLAMA_URL:-http://host.docker.internal:11434}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    # Resource hygiene (mirrors the systemd user unit):
+    mem_limit: 2g
+    # No privileged mode: the backend does not need host /dev access.
+    # (QEMU VM start via /api/vm will report qemu/kvm as unavailable
+    #  inside the container — by design; run the native service for VMs.)

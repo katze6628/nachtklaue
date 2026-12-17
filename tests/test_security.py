@@ -210,6 +210,40 @@ def test_header_audit_flags_insecure_cookie():
 # --------------------------------------------------------------------------
 # 5. Async DB round-trip (one real persistence test)
 # --------------------------------------------------------------------------
+async def test_banner_probe_reads_greeting():
+    """The passive banner probe must read a server greeting without sending
+    any bytes, and return '' cleanly when the port is closed."""
+    import asyncio
+    from app.modules.network import _banner_probe
+
+    served = []
+
+    async def handle(reader, writer):
+        writer.write(b"SSH-2.0-TESTBAN\r\n")
+        await writer.drain()
+        writer.close()
+        try:
+            await writer.wait_closed()
+        except (ConnectionError, OSError):
+            pass
+        served.append(True)
+
+    loop = asyncio.get_running_loop()
+    server = await asyncio.start_server(handle, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    try:
+        banner = await _banner_probe("127.0.0.1", port)
+    finally:
+        server.close()
+        await server.wait_closed()
+
+    assert banner.startswith("SSH-2.0-TESTBAN")
+    assert served, "test server handler never ran"
+    # closed port -> clean empty string, no exception
+    closed = await _banner_probe("127.0.0.1", 1, timeout=1.0)
+    assert closed == ""
+
+
 async def test_vulnerability_record_roundtrip():
     from app.modules import vuln
     rec = await vuln.add_manual("CVE-2026-1337", "Test vuln", "desc",

@@ -1,0 +1,938 @@
+// NACHTKLAUE — security-module + AI + task views
+import {
+  get, post, put, h, toast, statusBadge, severityBadge, fmtBytes, registerView,
+} from "./api.js";
+
+// ===========================================================================
+// shared helpers
+// ===========================================================================
+function head(el, title, extra) {
+  el.append(h("div", { class: "section-head" }, [h("h1", {}, title), extra || h("span", {})]));
+}
+function table(cols, rows) {
+  return h("table", {}, [h("tr", {}, cols.map((c) => h("th", {}, c))),
+    ...rows.map((r) => h("tr", {}, r))]);
+}
+function pre(obj) {
+  return h("pre", { class: "code" }, typeof obj === "string" ? obj : JSON.stringify(obj, null, 2));
+}
+
+// ===========================================================================
+// AI COMMAND CENTER
+// ===========================================================================
+async function viewAI(el) {
+  head(el, "AI Command Center");
+  const statusRow = h("div", { class: "grid grid-3" });
+  el.append(statusRow);
+  let model = "", health = {};
+  try {
+    health = await get("/ai/health");
+    const models = await get("/ai/models");
+    const names = (models.models || models || []).map((m) => (m.name || m.id || m));
+    model = names[0] || "";
+    statusRow.append(
+      h("div", { class: "card" }, [h("div", { class: "stat" }, health.running ? "ONLINE" : "OFFLINE"),
+        h("div", { class: "stat-label" }, "Ollama runtime"),
+        h("div", { class: "stat-sub" }, health.endpoint || "127.0.0.1:11434")]),
+      h("div", { class: "card" }, [h("div", { class: "stat" }, String(names.length)),
+        h("div", { class: "stat-label" }, "Models available"),
+        h("div", { class: "stat-sub mono" }, names.join(", ").slice(0, 40))]),
+      h("div", { class: "card" }, [h("div", { class: "stat" }, model ? model : "—"),
+        h("div", { class: "stat-label" }, "Default model"),
+        h("div", { class: "stat-sub" }, "detected dynamically")]),
+    );
+  } catch (e) {
+    statusRow.append(h("div", { class: "card" }, [
+      h("div", { class: "stat stat-label" }, "AI unreachable"),
+      h("div", { class: "stat-sub" }, e.message)]));
+  }
+
+  // role cards
+  const rolesPanel = h("div", { class: "panel" });
+  el.append(rolesPanel);
+  rolesPanel.append(h("h2", {}, "Agent roles (shared model, sequential)"));
+  try {
+    const roles = await get("/ai/roles");
+    const grid = h("div", { class: "grid grid-3" });
+    for (const [k, v] of Object.entries(roles.roles || {})) {
+      grid.append(h("div", { class: "card" }, [
+        h("div", { class: "stat-label" }, k),
+        h("div", { style: "font-size:12px;color:var(--text-dim);margin-top:6px" },
+          (v.system_prompt || v.description || "").slice(0, 140)),
+      ]));
+    }
+    rolesPanel.append(grid);
+  } catch (e) { rolesPanel.append(h("div", { class: "empty" }, e.message)); }
+
+  // chat
+  el.append(h("div", { class: "panel" }, [
+    h("h2", {}, "Interrogate an agent"),
+    h("label", {}, "Role"),
+    h("select", { id: "ai-role" }, ["orchestrator", "research", "developer", "test",
+      "security", "documentation"].map((r) => h("option", {}, r))),
+    h("label", {}, "Prompt"),
+    h("textarea", { id: "ai-prompt", placeholder: "e.g. Summarise the current development status." }),
+    h("div", { style: "margin-top:10px" }, [
+      h("button", { class: "btn btn-primary", onclick: doAsk }, "Send"),
+    ]),
+    h("div", { style: "margin-top:12px" }, [
+      h("div", { class: "stat-label" }, "Response"),
+      h("pre", { class: "code", id: "ai-out" }, "…"),
+    ]),
+  ]));
+  function doAsk() {
+    const role = document.getElementById("ai-role").value;
+    const message = document.getElementById("ai-prompt").value;
+    const out = document.getElementById("ai-out");
+    out.textContent = "thinking…";
+    post("/ai/chat", { role, message, model: model || undefined })
+      .then((r) => { out.textContent = (r.answer || r.response || r.text || JSON.stringify(r, null, 2)); })
+      .catch((e) => { out.textContent = "error: " + e.message; });
+  }
+}
+
+// ===========================================================================
+// AUTONOMOUS TASKS
+// ===========================================================================
+async function viewTasks(el) {
+  head(el, "Autonomous Tasks");
+  const top = h("div");
+  el.append(top);
+  const stats = h("div", { class: "grid grid-4" });
+  top.append(stats);
+  const list = h("div", { class: "panel" });
+  el.append(list);
+  list.append(h("h2", {}, "Queue"));
+
+  // build the enqueue form once (persists across polls)
+  let modules = [];
+  try { modules = (await get("/tasks/modules")).modules; } catch { modules = []; }
+  const form = h("div", { style: "margin-bottom:14px" });
+  form.append(
+    h("label", {}, "Task name"),
+    h("input", { id: "t-name", placeholder: "e.g. rescan host" }),
+    h("label", {}, "Module"),
+    h("select", { id: "t-module" }, modules.length ? modules.map((m) => h("option", {}, m))
+      : h("option", {}, "— none registered —")),
+    h("label", {}, "Priority (0–10)"),
+    h("input", { id: "t-prio", type: "number", value: "5", min: "0", max: "10" }),
+    h("label", {}, "Payload JSON"),
+    h("textarea", { id: "t-payload", placeholder: "{}" }),
+    h("div", { style: "margin-top:10px" }, [h("button", { class: "btn btn-primary", onclick: enqueue }, "Enqueue")]),
+  );
+  list.append(form);
+  const queue = h("div");
+  list.append(queue);
+
+  function stat(label, value) {
+    return h("div", { class: "card" }, [h("div", { class: "stat" }, value),
+      h("div", { class: "stat-label" }, label)]);
+  }
+  async function render() {
+    let status = {}, tasks = { tasks: [] };
+    try { status = await get("/tasks/status"); } catch { /* ignore */ }
+    try { tasks = await get("/tasks"); } catch { tasks = { tasks: [] }; }
+    const c = status.control || {};
+    stats.innerHTML = "";
+    stats.append(stat("Engine mode", (c.mode || "—").toUpperCase()),
+      stat("In-flight", String(status.in_flight ?? 0)),
+      stat("Queued", String(tasks.counts?.queued ?? 0)),
+      stat("Completed", String(tasks.counts?.done ?? 0)));
+    const rows = tasks.tasks.map((t) => h("tr", {}, [
+      h("td", { class: "mono" }, t.id),
+      h("td", { class: "mono" }, t.name),
+      h("td", { class: "mono" }, t.module),
+      h("td", {}, statusBadge(t.status)),
+      h("td", { class: "mono" }, `${t.retries}/${t.max_retries}`),
+      h("td", { class: "mono" }, t.started_at?.slice(5, 16) || t.created_at?.slice(5, 16) || ""),
+      h("td", {}, h("button", { class: "btn btn-ghost", onclick: () => cancelTask(t.id) }, "✕")),
+    ]));
+    queue.innerHTML = "";
+    queue.append(tasks.tasks.length
+      ? table(["ID", "Name", "Module", "Status", "Retries", "Since", ""], rows)
+      : h("div", { class: "empty" }, "Queue empty."));
+  }
+  function enqueue() {
+    const name = document.getElementById("t-name").value.trim();
+    const module = document.getElementById("t-module").value;
+    const priority = parseInt(document.getElementById("t-prio").value, 10) || 5;
+    let payload = {};
+    try { payload = JSON.parse(document.getElementById("t-payload").value || "{}"); }
+    catch (e) { toast("bad payload JSON: " + e.message, "err"); return; }
+    if (!name || !module) { toast("name + module required", "err"); return; }
+    post("/tasks", { name, module, priority, payload })
+      .then(() => { toast("task queued", "ok"); render(); })
+      .catch((e) => toast("enqueue: " + e.message, "err"));
+  }
+  function cancelTask(id) { post(`/tasks/${id}/cancel`).then(() => { toast("cancelled " + id, "ok"); render(); })
+    .catch((e) => toast("cancel: " + e.message, "err")); }
+  render();
+  window.__viewPoll = setInterval(render, 3000);
+}
+
+// ===========================================================================
+// NETWORK RECON
+// ===========================================================================
+async function viewNetwork(el) {
+  head(el, "Network Reconnaissance");
+  // scan form
+  el.append(h("div", { class: "panel" }, [
+    h("h2", {}, "Host / port scan"),
+    h("label", {}, "Target (must be within authorised lab scope)"),
+    h("input", { id: "n-target", placeholder: "127.0.0.1" }),
+    h("label", {}, "Ports (comma separated)"),
+    h("input", { id: "n-ports", value: "22,80,443,3389" }),
+    h("div", { style: "margin-top:10px;display:flex;gap:8px" }, [
+      h("button", { class: "btn btn-primary", onclick: runScan }, "Run scan"),
+      h("button", { class: "btn", onclick: runDiscover }, "Discover subnet"),
+    ]),
+    h("label", {}, "Subnet CIDR for discovery"),
+    h("input", { id: "n-cidr", placeholder: "192.168.56.0/24" }),
+  ]));
+  const results = h("div", { class: "panel" });
+  el.append(results);
+
+  async function runScan() {
+    const target = document.getElementById("n-target").value.trim();
+    const ports = document.getElementById("n-ports").value.split(",").map((x) => parseInt(x.trim(), 10)).filter(Boolean);
+    if (!target) return;
+    toast("scan started: " + target);
+    try { const r = await post("/network/scan", { target, ports, depth: "quick" });
+      toast("scan " + (r.status || "done") + " (id " + r.id + ")", "ok"); loadResults(); }
+    catch (e) { toast("scan: " + e.message, "err"); }
+  }
+  async function runDiscover() {
+    const cidr = document.getElementById("n-cidr").value.trim();
+    if (!cidr) return;
+    try { await post("/network/discover?cidr=" + encodeURIComponent(cidr));
+      toast("discovery started", "ok"); loadResults(); }
+    catch (e) { toast("discover: " + e.message, "err"); }
+  }
+  async function loadResults() {
+    results.innerHTML = "";
+    results.append(h("h2", {}, "Scan results"));
+    try {
+      const { scans } = await get("/network/scans?limit=15");
+      if (!scans.length) { results.append(h("div", { class: "empty" }, "No scans yet.")); return; }
+      const rows = scans.map((s) => h("tr", {}, [
+        h("td", { class: "mono" }, s.id),
+        h("td", { class: "mono" }, (s.started_at || "").slice(5, 19)),
+        h("td", {}, statusBadge(s.status)),
+        h("td", { class: "mono" }, s.kind),
+        h("td", { class: "mono" }, s.target),
+        h("td", {}, h("button", { class: "btn btn-ghost", onclick: () => showScan(s.id) }, "view")),
+      ]));
+      results.append(table(["ID", "Started", "Status", "Kind", "Target", ""], rows));
+    } catch (e) { results.append(h("div", { class: "empty" }, e.message)); }
+  }
+  async function showScan(id) {
+    try {
+      const d = await get("/network/scans/" + id);
+      results.append(h("div", { style: "margin-top:12px" }, [
+        h("h3", {}, "Scan #" + id + " — " + d.target),
+        pre(d.data || {}),
+      ]));
+    } catch (e) { toast(e.message, "err"); }
+  }
+  loadResults();
+}
+
+// ===========================================================================
+// VULNERABILITY MANAGEMENT
+// ===========================================================================
+async function viewVuln(el) {
+  head(el, "Vulnerability Management");
+  // lookup
+  el.append(h("div", { class: "panel" }, [
+    h("h2", {}, "CVE lookup (NVD)"),
+    h("div", { class: "form-row" }, [
+      h("input", { id: "v-cve", placeholder: "CVE-2024-1234" }),
+      h("div", { style: "display:flex;align-items:flex-end" },
+        h("button", { class: "btn btn-primary", onclick: lookup }, "Look up")),
+    ]),
+  ]));
+  const lookupOut = h("div", { class: "panel", style: "display:none" });
+  el.append(lookupOut);
+
+  // add manual
+  el.append(h("div", { class: "panel" }, [
+    h("h2", {}, "Add to inventory"),
+    h("div", { class: "form-row" }, [
+      h("input", { id: "a-cve", placeholder: "CVE-…" }),
+      h("input", { id: "a-title", placeholder: "Title" }),
+      h("input", { id: "a-score", type: "number", step: "0.1", placeholder: "CVSS 0–10" }),
+    ]),
+    h("label", {}, "Affected / remediation"),
+    h("textarea", { id: "a-rem", placeholder: "affected component; remediation" }),
+    h("div", { style: "margin-top:10px" }, [h("button", { class: "btn", onclick: addVuln }, "Add")]),
+  ]));
+
+  const inv = h("div", { class: "panel" });
+  el.append(inv);
+
+  async function lookup() {
+    const cve = document.getElementById("v-cve").value.trim();
+    if (!cve) return;
+    lookupOut.style.display = "block";
+    lookupOut.innerHTML = "<div class='spinner'>querying NVD…</div>";
+    try {
+      const r = await get("/vuln/lookup/" + encodeURIComponent(cve));
+      lookupOut.innerHTML = "";
+      const interp = r.interpretation || {};
+      lookupOut.append(h("h2", {}, r.cve || cve),
+        h("div", {}, [severityBadge((interp.severity || "unknown").toLowerCase()),
+          h("span", { style: "margin-left:8px" },
+            r.cvss_score != null ? "CVSS " + r.cvss_score + "  " : ""),
+          r.cached ? h("span", { class: "badge info", style: "margin-left:8px" }, "cached") : null]),
+        r.title ? h("div", { style: "margin-top:8px;font-size:13px" }, r.title) : null,
+        r.cvss_vector ? h("div", { class: "mono", style: "margin-top:6px;font-size:11.5px;color:var(--text-dim)" }, r.cvss_vector) : null,
+        interp.advice ? h("div", { class: "note" }, "Advice: " + interp.advice) : null,
+        r.cwe ? h("div", { class: "note" }, "CWE: " + r.cwe) : null,
+        r.description ? h("div", { style: "margin-top:8px" }, pre(r.description)) : null);
+    } catch (e) { lookupOut.innerHTML = ""; lookupOut.append(h("div", { class: "empty" }, "lookup: " + e.message)); }
+  }
+  async function addVuln() {
+    const cve = document.getElementById("a-cve").value.trim();
+    const title = document.getElementById("a-title").value.trim();
+    const score = parseFloat(document.getElementById("a-score").value);
+    const rem = document.getElementById("a-rem").value.trim();
+    if (!cve) { toast("CVE id required", "err"); return; }
+    try { await post("/vuln", { cve, title, cvss_score: isNaN(score) ? null : score, remediation: rem });
+      toast("added " + cve, "ok"); loadInv(); }
+    catch (e) { toast("add: " + e.message, "err"); }
+  }
+  function sevFromScore(s) {
+    if (s == null) return "unknown";
+    if (s >= 9) return "critical"; if (s >= 7) return "high";
+    if (s >= 4) return "medium"; if (s > 0) return "low"; return "info";
+  }
+  async function loadInv() {
+    inv.innerHTML = "";
+    inv.append(h("h2", {}, "Inventory"));
+    try {
+      const { vulnerabilities } = await get("/vuln/inventory?limit=50");
+      if (!vulnerabilities.length) { inv.append(h("div", { class: "empty" }, "Inventory empty.")); return; }
+      const rows = vulnerabilities.map((v) => h("tr", {}, [
+        h("td", { class: "mono" }, v.cve),
+        h("td", {}, (v.title || "").slice(0, 60)),
+        h("td", {}, severityBadge(((v.interpretation && v.interpretation.severity) || sevFromScore(v.cvss_score) || "unknown").toLowerCase())),
+        h("td", { class: "mono" }, v.cvss_score != null ? v.cvss_score : "—"),
+        h("td", {}, statusBadge(v.status)),
+      ]));
+      inv.append(table(["CVE", "Title", "Severity", "CVSS", "Status"], rows));
+    } catch (e) { inv.append(h("div", { class: "empty" }, e.message)); }
+  }
+  loadInv();
+}
+
+// ===========================================================================
+// generic "run a scan" view for modules that POST then record a scan row
+// ===========================================================================
+function scanView(apiPrefix, opts) {
+  return async function (el) {
+    head(el, opts.title);
+    const body = { target: opts.target ? (document.getElementById("w-target") || { value: "" }).value : undefined };
+    el.append(h("div", { class: "panel" }, [
+      h("h2", {}, opts.action),
+      opts.target ? (h("label", {}, "Target"),
+        h("input", { id: "w-target", placeholder: opts.ph || "target" })) : null,
+      h("div", { style: "margin-top:10px" }, [
+        h("button", { class: "btn btn-primary", onclick: () => run(el) }, opts.btn || "Run")]),
+    ]));
+    const out = h("div", { class: "panel" });
+    el.append(out);
+    async function run(root) {
+      const b = {};
+      if (opts.target) b.target = document.getElementById("w-target").value.trim();
+      try { await post(apiPrefix + opts.postPath, b); toast(opts.action + " started", "ok"); }
+      catch (e) { toast(opts.action + ": " + e.message, "err"); }
+      refresh();
+    }
+    async function refresh() {
+      out.innerHTML = "";
+      out.append(h("h2", {}, "Results"));
+      try {
+        const { scans } = await get(apiPrefix + opts.listPath + "?limit=15");
+        if (!scans.length) { out.append(h("div", { class: "empty" }, "No results yet.")); return; }
+        const rows = scans.map((s) => h("tr", {}, [
+          h("td", { class: "mono" }, s.id),
+          h("td", { class: "mono" }, (s.started_at || "").slice(5, 19)),
+          h("td", {}, statusBadge(s.status)),
+          h("td", { class: "mono" }, s.target),
+          h("td", {}, h("button", { class: "btn btn-ghost", onclick: () => show(s.id) }, "view")),
+        ]));
+        out.append(table(["ID", "Started", "Status", "Target", ""], rows));
+      } catch (e) { out.append(h("div", { class: "empty" }, e.message)); }
+    }
+    async function show(id) {
+      try {
+        const d = await get(apiPrefix + opts.detailPath(id));
+        out.append(h("div", { style: "margin-top:12px" }, [h("h3", {}, opts.title + " #" + id), pre(d.data || {})]));
+      } catch (e) { toast(e.message, "err"); }
+    }
+    refresh();
+    if (opts.poll) window.__viewPoll = setInterval(refresh, 4000);
+  };
+}
+
+registerView("websec", scanView("/web", {
+  title: "Web Security", action: "Web app security scan", btn: "Run scan",
+  target: true, ph: "http://127.0.0.1:5000", postPath: "/scan",
+  listPath: "/scans", detailPath: (id) => "/scans/" + id, poll: true,
+}));
+
+registerView("linux", scanView("/linux", {
+  title: "Linux Security", action: "Host security audit", btn: "Audit host",
+  target: false, postPath: "/scan",
+  listPath: "/scans", detailPath: (id) => "/scans/" + id, poll: true,
+}));
+
+// ===========================================================================
+// WINDOWS / ACTIVE DIRECTORY — readiness + assessment plan (read-only here)
+// ===========================================================================
+async function viewWindows(el) {
+  head(el, "Windows Security");
+  el.append(h("div", { class: "note" },
+    "Windows assessment runs against lab VMs (SMB/NTLM/Kerberos/PowerShell/Sysmon). " +
+    "The view below reports host tool readiness and the assessment plan; execution requires a defined Windows lab target."));
+  const r = h("div", { class: "panel" });
+  el.append(r);
+  try {
+    const readiness = await get("/windows/readiness");
+    r.append(h("h2", {}, "Tool readiness"), pre(readiness));
+  } catch (e) { r.append(h("div", { class: "empty" }, e.message)); }
+  const p = h("div", { class: "panel" });
+  el.append(p);
+  try {
+    const plan = await get("/windows/plan");
+    p.append(h("h2", {}, "Assessment plan"), pre(plan));
+  } catch (e) { p.append(h("div", { class: "empty" }, e.message)); }
+}
+registerView("windows", viewWindows);
+
+async function viewAD(el) {
+  head(el, "Active Directory");
+  el.append(h("div", { class: "note" },
+    "AD assessment (BloodHound CE, Impacket, Kerberos/SMB enumeration) runs inside the Windows Server lab profile. " +
+    "Readiness and the planned controls are shown below."));
+  const r = h("div", { class: "panel" });
+  el.append(r);
+  try {
+    const readiness = await get("/windows/readiness");
+    r.append(h("h2", {}, "Tool readiness"), pre(readiness));
+  } catch (e) { r.append(h("div", { class: "empty" }, e.message)); }
+}
+registerView("ad", viewAD);
+
+// ===========================================================================
+// MALWARE RESEARCH
+// ===========================================================================
+async function viewMalware(el) {
+  head(el, "Malware Research");
+  el.append(h("div", { class: "note" },
+    "Static analysis only on the host (hashes, strings, PE/ELF, YARA, entropy). " +
+    "Dynamic/sandbox execution happens in the REMnux/Kali lab VMs — never on the host."));
+  el.append(h("div", { class: "panel" }, [
+    h("h2", {}, "Analyse a sample (static)"),
+    h("label", {}, "Path to file inside the project"),
+    h("input", { id: "m-path", placeholder: "lab/samples/harmless.bin" }),
+    h("div", { style: "margin-top:10px" }, [
+      h("button", { class: "btn btn-primary", onclick: runAnalysis }, "Analyse")]),
+  ]));
+  const out = h("div", { class: "panel" });
+  el.append(out);
+  async function runAnalysis() {
+    const path = document.getElementById("m-path").value.trim();
+    if (!path) return;
+    out.innerHTML = "<div class='spinner'>analysing…</div>";
+    try {
+      const r = await post("/malware/analyze", { path, run_yara: true });
+      out.innerHTML = "";
+      out.append(h("h2", {}, "Analysis — " + (r.file || path)), pre(r));
+    } catch (e) { out.innerHTML = ""; out.append(h("div", { class: "empty" }, "analyse: " + e.message)); }
+  }
+  async function loadHistory() {
+    try {
+      const { analyses } = await get("/malware/analyses?limit=15");
+      if (!analyses.length) return;
+      const rows = analyses.map((a) => h("tr", {}, [
+        h("td", { class: "mono" }, a.id),
+        h("td", { class: "mono" }, (a.started_at || "").slice(5, 19)),
+        h("td", { class: "mono" }, (a.file || "").slice(0, 40)),
+        h("td", {}, statusBadge(a.status)),
+      ]));
+      out.append(h("div", { style: "margin-top:12px" }, [h("h2", {}, "History"),
+        table(["ID", "Started", "File", "Status"], rows)]));
+    } catch { /* no history yet */ }
+  }
+  loadHistory();
+}
+registerView("malware", viewMalware);
+
+// ===========================================================================
+// EXPLOIT RESEARCH — readiness + CVE PoC / fuzz (lab)
+// ===========================================================================
+async function viewExploit(el) {
+  head(el, "Exploit Research");
+  el.append(h("div", { class: "note" },
+    "Exploit research uses GDB/pwndbg/AFL++/Metasploit inside lab VMs only. " +
+    "Downloaded PoC code is never auto-executed. Readiness + CVE PoC lookup shown below."));
+  const r = h("div", { class: "panel" });
+  el.append(r);
+  try {
+    const readiness = await get("/exploit/readiness");
+    r.append(h("h2", {}, "Tool readiness"), pre(readiness));
+  } catch (e) { r.append(h("div", { class: "empty" }, e.message)); }
+  const cve = h("div", { class: "panel" });
+  el.append(cve);
+  cve.append(h("h2", {}, "CVE → PoC research"),
+    h("label", {}, "CVE"),
+    h("div", { class: "form-row" }, [
+      h("input", { id: "e-cve", placeholder: "CVE-…" }),
+      h("div", { style: "display:flex;align-items:flex-end" },
+        h("button", { class: "btn btn-primary", onclick: poc }, "Research")),
+    ]));
+  const pocOut = h("div", { style: "margin-top:10px;display:none" });
+  cve.append(pocOut);
+  async function poc() {
+    const cveId = document.getElementById("e-cve").value.trim();
+    if (!cveId) return;
+    pocOut.style.display = "block";
+    pocOut.innerHTML = "<div class='spinner'>researching…</div>";
+    try {
+      const r = await post("/exploit/cve", { cve: cveId });
+      pocOut.innerHTML = ""; pocOut.append(pre(r));
+    } catch (e) { pocOut.innerHTML = ""; pocOut.append(h("div", { class: "empty" }, "poc: " + e.message)); }
+  }
+}
+registerView("exploit", viewExploit);
+
+// ===========================================================================
+// PASSWORD AUDITING
+// ===========================================================================
+async function viewPassword(el) {
+  head(el, "Password Auditing");
+  el.append(h("div", { class: "note" },
+    "Offline hash auditing with Hashcat/John. GPU (AMD ROCm) acceleration auto-detected. " +
+    "Never run against real user credentials — synthetic lab datasets only."));
+  const ready = h("div", { class: "panel" });
+  el.append(ready);
+  try {
+    const r = await get("/password/hashcat-readiness");
+    ready.append(h("h2", {}, "Hashcat readiness"), pre(r));
+  } catch (e) { ready.append(h("div", { class: "empty" }, e.message)); }
+  el.append(h("div", { class: "panel" }, [
+    h("h2", {}, "Password strength (synthetic)"),
+    h("label", {}, "Password (synthetic test string)"),
+    h("input", { id: "p-str", placeholder: "correct horse battery staple" }),
+    h("div", { style: "margin-top:10px" }, [
+      h("button", { class: "btn btn-primary", onclick: strength }, "Evaluate"),
+      h("button", { class: "btn", style: "margin-left:8px", onclick: identify }, "Identify hash")]),
+    h("label", {}, "Hash to identify (optional)"),
+    h("input", { id: "p-hash", placeholder: "5f4dcc3b…" }),
+  ]));
+  const out = h("div", { class: "panel" });
+  el.append(out);
+  async function strength() {
+    const pw = document.getElementById("p-str").value;
+    if (!pw) return;
+    try {
+      const r = await post("/password/strength", { password: pw });
+      out.innerHTML = ""; out.append(h("h2", {}, "Strength"), pre(r));
+    } catch (e) { out.innerHTML = ""; out.append(h("div", { class: "empty" }, e.message)); }
+  }
+  async function identify() {
+    const hash = document.getElementById("p-hash").value.trim();
+    if (!hash) return;
+    try {
+      const r = await post("/password/identify", { hash });
+      out.innerHTML = ""; out.append(h("h2", {}, "Hash identification"), pre(r));
+    } catch (e) { out.innerHTML = ""; out.append(h("div", { class: "empty" }, e.message)); }
+  }
+}
+registerView("password", viewPassword);
+
+// ===========================================================================
+// DIGITAL FORENSICS
+// ===========================================================================
+async function viewForensics(el) {
+  head(el, "Digital Forensics");
+  el.append(h("div", { class: "note" },
+    "Disk/memory/timeline analysis via The Sleuth Kit, Volatility 3, Plaso, Autopsy. " +
+    "Readiness shown below; evidence examination requires a lab image."));
+  const r = h("div", { class: "panel" });
+  el.append(r);
+  try {
+    const readiness = await get("/forensics/readiness");
+    r.append(h("h2", {}, "Tool readiness"), pre(readiness));
+  } catch (e) { r.append(h("div", { class: "empty" }, e.message)); }
+}
+registerView("forensics", viewForensics);
+
+// ===========================================================================
+// ADVERSARY EMULATION — MITRE ATT&CK benign simulations
+// ===========================================================================
+async function viewAdversary(el) {
+  head(el, "Adversary Emulation");
+  el.append(h("div", { class: "note" },
+    "Benign MITRE ATT&CK simulations to validate defensive telemetry. " +
+    "Simulations are non-destructive and confined to the lab."));
+  const scen = h("div", { class: "panel" });
+  el.append(scen);
+  let scenarios = [];
+  try {
+    scenarios = await get("/adversary/scenarios");
+    const arr = Array.isArray(scenarios) ? scenarios : (scenarios.scenarios || []);
+    scen.append(h("h2", {}, "Scenarios"),
+      arr.length ? h("table", {}, [
+        h("tr", {}, [h("th", {}, "Key"), h("th", {}, "Tactic"), h("th", {}, "Description")]),
+        ...arr.map((s) => h("tr", {}, [
+          h("td", { class: "mono" }, s.key), h("td", {}, s.tactic), h("td", {}, s.description)]))
+      ]) : h("div", { class: "empty" }, "no scenarios"));
+  } catch (e) { scen.append(h("div", { class: "empty" }, e.message)); }
+  el.append(h("div", { class: "panel" }, [
+    h("h2", {}, "Run simulation"),
+    h("label", {}, "Scenario key"),
+    h("select", { id: "a-scen" }, (Array.isArray(scenarios) ? scenarios : []).map((s) =>
+      h("option", {}, s.key))),
+    h("div", { style: "margin-top:10px" }, [
+      h("button", { class: "btn btn-primary", onclick: runSim }, "Run (benign)")]),
+  ]));
+  const out = h("div", { class: "panel" });
+  el.append(out);
+  async function runSim() {
+    const key = document.getElementById("a-scen").value;
+    if (!key) return;
+    try { const r = await post("/adversary/run", { scenario: key }); out.innerHTML = ""; out.append(pre(r)); }
+    catch (e) { toast("run: " + e.message, "err"); }
+  }
+  async function loadRuns() {
+    try {
+      const { runs } = await get("/adversary/runs?limit=15");
+      if (!runs.length) return;
+      const rows = runs.map((r) => h("tr", {}, [
+        h("td", { class: "mono" }, r.id),
+        h("td", { class: "mono" }, (r.started_at || "").slice(5, 19)),
+        h("td", { class: "mono" }, r.scenario),
+        h("td", {}, statusBadge(r.status)),
+      ]));
+      out.append(h("h2", {}, "Run history"), table(["ID", "Started", "Scenario", "Status"], rows));
+    } catch { /* none yet */ }
+  }
+  loadRuns();
+}
+registerView("adversary", viewAdversary);
+
+// ===========================================================================
+// PACKET ANALYZER — capture (tshark/tcpdump if present) + builtin pcap parse
+// ===========================================================================
+async function viewPackets(el) {
+  head(el, "Packet Analyzer");
+  el.append(h("div", { class: "note" },
+    "Offline pcap analysis (Ethernet / IPv4 / IPv6 / TCP / UDP / ICMP / DNS) runs " +
+    "with no external tools. Live capture needs tshark or tcpdump and is " +
+    "scope-gated to localhost / registered lab targets."));
+
+  // readiness
+  const ready = h("div", { class: "panel" });
+  el.append(ready);
+  let captureOk = false;
+  try {
+    const r = await get("/packets/readiness");
+    captureOk = !!r.capture_available;
+    ready.append(h("h2", {}, "Capture capability"), pre(r));
+  } catch (e) { ready.append(h("div", { class: "empty" }, e.message)); }
+
+  // capture form
+  const capForm = h("div", { class: "panel" });
+  el.append(capForm);
+  capForm.append(h("h2", {}, "Start capture"));
+  capForm.append(
+    h("label", {}, "Interface"),
+    h("input", { id: "pk-iface", value: "any" }),
+    h("label", {}, "Seconds (1–120)"),
+    h("input", { id: "pk-secs", type: "number", value: "10", min: "1", max: "120" }),
+    h("label", {}, "BPF filter (optional)"),
+    h("input", { id: "pk-filter", placeholder: "e.g. host 127.0.0.1 and port 8080" }),
+    h("div", { style: "margin-top:10px" }, [
+      h("button", { class: "btn btn-primary", onclick: doCapture }, "Capture"),
+    ]));
+  const capOut = h("div", { class: "panel" });
+  el.append(capOut);
+  async function doCapture() {
+    if (!captureOk) { toast("no capture tool installed", "err"); return; }
+    const iface = document.getElementById("pk-iface").value || "any";
+    const seconds = parseInt(document.getElementById("pk-secs").value, 10) || 10;
+    const filter = document.getElementById("pk-filter").value || "";
+    capOut.innerHTML = "";
+    capOut.append(h("div", { class: "empty" }, "capturing " + seconds + "s on " + iface + " …"));
+    try {
+      const r = await post("/packets/capture", { interface: iface, seconds, filter_expr: filter, target: "localhost" });
+      capOut.innerHTML = "";
+      capOut.append(pre(r));
+      if (r.started) { toast("captured " + r.file, "ok"); refreshList(); }
+      else { toast("capture: " + (r.reason || "no data"), "err"); }
+    } catch (e) { capOut.innerHTML = ""; capOut.append(h("div", { class: "empty" }, e.message)); }
+  }
+
+  // capture list + analyze
+  const listPanel = h("div", { class: "panel" });
+  el.append(listPanel);
+  listPanel.append(h("h2", {}, "Captures"));
+  const listBox = h("div");
+  listPanel.append(listBox);
+  const analyzeBox = h("div", { class: "panel" });
+  el.append(analyzeBox);
+  async function refreshList() {
+    listBox.innerHTML = "";
+    try {
+      const { captures } = await get("/packets/captures");
+      if (!captures.length) { listBox.append(h("div", { class: "empty" }, "no captures yet")); return; }
+      const rows = captures.map((c) => h("tr", {}, [
+        h("td", { class: "mono" }, c.file),
+        h("td", { class: "mono" }, Math.round(c.bytes / 1024) + " KB"),
+        h("td", {}, h("button", { class: "btn btn-ghost", onclick: () => doAnalyze(c.file) }, "analyze")),
+      ]));
+      listBox.append(table(["File", "Size", ""], rows));
+    } catch (e) { listBox.append(h("div", { class: "empty" }, e.message)); }
+  }
+  async function doAnalyze(name) {
+    analyzeBox.innerHTML = "";
+    analyzeBox.append(h("div", { class: "empty" }, "analyzing " + name + " …"));
+    try {
+      const r = await post(`/packets/analyze/${encodeURIComponent(name)}`);
+      analyzeBox.innerHTML = "";
+      analyzeBox.append(h("h2", {}, "Analysis — " + r.file));
+      const proto = r.protocol_hierarchy || {};
+      analyzeBox.append(h("div", { class: "stat-label" }, "Protocol hierarchy"),
+        h("div", { style: "margin:6px 0 12px" }, Object.entries(proto).map(([k, v]) =>
+          h("span", { class: "chip", style: "margin:0 6px 6px 0" }, `${k}: ${v}`))));
+      const t = r.top_talkers || [];
+      analyzeBox.append(h("div", { class: "stat-label" }, "Top talkers"),
+        table(["Host", "Packets", "Bytes"],
+          t.map((x) => [h("td", { class: "mono" }, x.host), h("td", { class: "mono" }, x.packets), h("td", { class: "mono" }, x.bytes)])));
+      const c = r.conversations || [];
+      analyzeBox.append(h("div", { class: "stat-label", style: "margin-top:12px" }, "Conversations (top by bytes)"),
+        c.length ? table(["Src", "Dst", "Proto", "Pkts", "Bytes", "Dur (s)"],
+          c.map((x) => [h("td", { class: "mono" }, x.src), h("td", { class: "mono" }, x.dst), h("td", {}, x.proto),
+            h("td", { class: "mono" }, x.packets), h("td", { class: "mono" }, x.bytes), h("td", { class: "mono" }, x.duration_s)]))
+          : h("div", { class: "empty" }, "no conversations"));
+      if ((r.errors || []).length) analyzeBox.append(h("div", { class: "note" }, r.errors.join("; ")));
+    } catch (e) { analyzeBox.innerHTML = ""; analyzeBox.append(h("div", { class: "empty" }, e.message)); }
+  }
+  refreshList();
+}
+registerView("packets", viewPackets);
+
+// ===========================================================================
+// VIRTUAL MACHINES
+// ===========================================================================
+async function viewVMs(el) {
+  head(el, "Virtual Machines");
+  const caps = h("div", { class: "panel" });
+  el.append(caps);
+  const list = h("div", { class: "panel" });
+  el.append(list);
+  let status = {};
+  try {
+    status = await get("/vm/status");
+    const caps = status.capabilities || {};
+    const capEntries = Object.entries(caps).map(([k, v]) => {
+      let avail, ver = "";
+      if (v && typeof v === "object" && "installed" in v) { avail = v.installed; ver = v.version || ""; }
+      else if (typeof v === "boolean") { avail = v; }
+      else if (typeof v === "string") { avail = v ? true : false; ver = v; }
+      else { avail = (v !== undefined && v !== null && v !== false && !(Array.isArray(v) && !v.length)); ver = Array.isArray(v) ? v.join(", ") : (v != null ? String(v) : ""); }
+      return h("tr", {}, [
+        h("td", { class: "mono" }, k),
+        h("td", {}, statusBadge(avail ? "up" : "down")),
+        h("td", { class: "mono" }, ver),
+      ]);
+    });
+    caps.append(h("h2", {}, "Host virtualisation capability"),
+      capEntries.length ? table(["Component", "Available", "Version/Detail"], capEntries)
+        : h("div", { class: "empty" }, "no capability data"));
+    const profRows = Object.entries(status.profiles || {}).map(([k, p]) => h("tr", {}, [
+      h("td", { class: "mono" }, k),
+      h("td", {}, p.os),
+      h("td", { class: "mono" }, p.vcpus),
+      h("td", { class: "mono" }, Math.round((p.ram_mb || 0) / 1024) + " GB"),
+      h("td", { class: "mono" }, (p.disk_gb || 0) + " GB"),
+    ]));
+    caps.append(h("div", { style: "margin-top:14px" }), h("h3", {}, "Lab profiles"),
+      table(["Profile", "OS", "vCPU", "RAM", "Disk"], profRows));
+  } catch (e) { caps.append(h("div", { class: "empty" }, e.message)); }
+  // define + list
+  list.append(h("h2", {}, "Defined lab VMs"),
+    h("div", { class: "form-row" }, [
+      h("select", { id: "vm-define" }, Object.keys(status.profiles || {}).map((k) => h("option", {}, k))),
+      h("div", { style: "display:flex;align-items:flex-end" },
+        h("button", { class: "btn", onclick: defineVm }, "Define profile")),
+    ]));
+  const vmTable = h("div", { style: "margin-top:12px" });
+  list.append(vmTable);
+  async function defineVm() {
+    const name = document.getElementById("vm-define").value;
+    try { const r = await post("/vm/define?name=" + encodeURIComponent(name)); toast("defined " + name, "ok"); refreshVmList(); }
+    catch (e) { toast("define: " + e.message, "err"); }
+  }
+  async function refreshVmList() {
+    vmTable.innerHTML = "";
+    try {
+      const s = await get("/vm/status");
+      const vms = s.vms || [];
+      if (!vms.length) { vmTable.append(h("div", { class: "empty" }, "No VMs defined. Use 'Define profile' above.")); return; }
+      const rows = vms.map((v) => h("tr", {}, [
+        h("td", { class: "mono" }, v.name),
+        h("td", {}, v.os),
+        h("td", {}, statusBadge(v.status)),
+        h("td", { class: "mono" }, v.network || ""),
+        h("td", {}, [
+          h("button", { class: "btn btn-ghost", onclick: () => startVm(v.name) }, "start"),
+          " ",
+          h("button", { class: "btn btn-ghost", onclick: () => stopVm(v.name) }, "stop"),
+        ]),
+      ]));
+      vmTable.append(table(["Name", "OS", "Status", "Network", ""], rows));
+    } catch (e) { vmTable.append(h("div", { class: "empty" }, e.message)); }
+  }
+  async function startVm(name) {
+    try { const r = await post("/vm/start", { name, image: name + ".qcow2" });
+      toast(r.started ? "started " + name : "not started: " + (r.reason || ""), r.started ? "ok" : "err"); refreshVmList(); }
+    catch (e) { toast("start: " + e.message, "err"); }
+  }
+  async function stopVm(name) {
+    try { await post("/vm/stop?name=" + encodeURIComponent(name)); toast("stopped " + name, "ok"); refreshVmList(); }
+    catch (e) { toast("stop: " + e.message, "err"); }
+  }
+  refreshVmList();
+}
+registerView("vms", viewVMs);
+
+// ===========================================================================
+// TOOL MANAGER
+// ===========================================================================
+async function viewTools(el) {
+  head(el, "Tool Manager");
+  el.append(h("div", { class: "note" },
+    "Installed security-tool inventory. Tools are detected, never auto-installed without approval."));
+  el.append(h("div", { style: "margin-bottom:14px" }, [
+    h("button", { class: "btn", onclick: rescan }, "↻ Rescan host tools")]),
+  );
+  const out = h("div");
+  el.append(out);
+  async function rescan() {
+    try { const r = await post("/system/tools/rescan"); toast("rescan: " + r.installed + "/" + r.scanned + " installed", "ok"); load(); }
+    catch (e) { toast("rescan: " + e.message, "err"); }
+  }
+  async function load() {
+    out.innerHTML = "";
+    try {
+      const t = await get("/system/tools");
+      const rows = Object.values(t.by_category || {}).flat().map((x) => h("tr", {}, [
+        h("td", { class: "mono" }, x.name),
+        h("td", {}, x.category),
+        h("td", {}, statusBadge(x.installed ? "up" : "down")),
+        h("td", { class: "mono" }, x.version || ""),
+        h("td", { class: "mono" }, x.gpu_accel ? "GPU" : ""),
+      ]));
+      out.append(h("div", { class: "card", style: "margin-bottom:14px" }, [
+        h("div", { class: "stat" }, t.installed + " / " + t.total),
+        h("div", { class: "stat-label" }, "Tools installed / tracked")]),
+        rows.length ? table(["Tool", "Category", "Status", "Version", "GPU"], rows)
+          : h("div", { class: "empty" }, "no tool data"));
+    } catch (e) { out.append(h("div", { class: "empty" }, e.message)); }
+  }
+  load();
+}
+registerView("tools", viewTools);
+
+// ===========================================================================
+// REPORTS
+// ===========================================================================
+async function viewReports(el) {
+  head(el, "Reports");
+  el.append(h("div", { class: "panel" }, [
+    h("h2", {}, "Generate report"),
+    h("div", { class: "form-row" }, [
+      h("select", { id: "r-kind" }, ["system", "network", "web", "linux", "vuln", "tools"].map((k) => h("option", {}, k))),
+      h("div", { style: "display:flex;align-items:flex-end" },
+        h("button", { class: "btn btn-primary", onclick: gen }, "Generate")),
+    ]),
+  ]));
+  const list = h("div", { class: "panel" });
+  el.append(list);
+  async function gen() {
+    const kind = document.getElementById("r-kind").value;
+    try { const r = await post("/reports/generate?kind=" + kind); toast("report " + r.file, "ok"); load(); }
+    catch (e) { toast("generate: " + e.message, "err"); }
+  }
+  async function load() {
+    list.innerHTML = "";
+    list.append(h("h2", {}, "Generated reports"));
+    try {
+      const { reports } = await get("/reports");
+      if (!reports.length) { list.append(h("div", { class: "empty" }, "No reports yet.")); return; }
+      const rows = reports.map((r) => h("tr", {}, [
+        h("td", { class: "mono" }, r.file),
+        h("td", { class: "mono" }, fmtBytes(r.size)),
+        h("td", {}, h("a", { href: "/api/reports/" + r.file, target: "_blank" }, "open")),
+      ]));
+      list.append(table(["File", "Size", ""], rows));
+    } catch (e) { list.append(h("div", { class: "empty" }, e.message)); }
+  }
+  load();
+}
+registerView("reports", viewReports);
+
+// ===========================================================================
+// SETTINGS
+// ===========================================================================
+async function viewSettings(el) {
+  head(el, "Settings");
+  const form = h("div", { class: "panel" });
+  el.append(form);
+  form.append(h("h2", {}, "Runtime settings"));
+  const s = h("div", { style: "margin-top:8px" });
+  form.append(s);
+  form.append(h("div", { style: "margin-top:12px" }, [
+    h("button", { class: "btn btn-primary", onclick: save }, "Save"),
+    " ", h("button", { class: "btn", onclick: () => viewSettings(el) }, "Reset")]),
+  );
+  let cur = {};
+  try { cur = await get("/system/settings"); } catch (e) { toast("settings: " + e.message, "err"); }
+  const FIELDS = [
+    ["host", "text"], ["port", "number"],
+    ["ai_default_model", "text"], ["ai_endpoint", "text"],
+    ["worker_cpu_percent_max", "number"], ["worker_ram_mb_max", "number"],
+    ["task_tick_interval", "number"], ["max_vms_concurrent", "number"],
+    ["allowed_cidrs", "text"],
+  ];
+  for (const [key, type] of FIELDS) {
+    if (cur[key] === undefined) continue;
+    const val = Array.isArray(cur[key]) ? cur[key].join(", ") : String(cur[key]);
+    form.append(h("label", {}, key),
+      h("input", { id: "s-" + key, type, value: val }));
+  }
+  async function save() {
+    const body = {};
+    for (const [key] of FIELDS) {
+      const inp = document.getElementById("s-" + key);
+      if (!inp) continue;
+      if (key === "allowed_cidrs") body[key] = inp.value.split(",").map((x) => x.trim()).filter(Boolean);
+      else if (["port", "worker_cpu_percent_max", "worker_ram_mb_max", "task_tick_interval", "max_vms_concurrent"].includes(key)) body[key] = parseInt(inp.value, 10);
+      else body[key] = inp.value;
+    }
+    try { await put("/system/settings", body); toast("settings saved (restart to fully apply)", "ok"); }
+    catch (e) { toast("save: " + e.message, "err"); }
+  }
+}
+registerView("settings", viewSettings);
+
+// ===========================================================================
+// register core views
+// ===========================================================================
+registerView("ai", viewAI);
+registerView("tasks", viewTasks);
+registerView("network", viewNetwork);
+registerView("vuln", viewVuln);

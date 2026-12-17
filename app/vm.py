@@ -20,7 +20,10 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
+import signal
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 from app.config import settings, EVIDENCE_DIR, LOGS_DIR, PROJECT_ROOT
@@ -46,6 +49,10 @@ LAB_PROFILES: dict[str, dict] = {
 
 VM_DIR = PROJECT_ROOT / "data" / "vms"
 VM_DIR.mkdir(parents=True, exist_ok=True)
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
 
 
 # ---------------------------------------------------------------------------
@@ -82,7 +89,7 @@ async def _host_caps() -> dict:
     caps["qemu"] = {"installed": rc == 0, "version": out.splitlines()[0] if out else ""}
 
     rc, out, err = await _run(["virt-install", "--version"])
-    caps["libvirt"] = {"installed": rc == 0, "version": (out or err).strip()}
+    caps["libvirt"] = {"installed": rc == 0, "version": (out or "").strip() if rc == 0 else ""}
 
     rc, out, _ = await _run(["docker", "version", "--format", "{{.Server.Version}}"])
     caps["docker"] = {"installed": rc == 0, "version": out.strip()}
@@ -139,7 +146,7 @@ async def define_profile(name: str) -> dict:
             existing.vcpus, existing.ram_mb, existing.disk_gb = p["vcpus"], p["ram_mb"], p["disk_gb"]
             existing.os, existing.network, existing.notes = p["os"], p["network"], p["note"]
             existing.status = "defined"
-            existing.updated_at = __import__("datetime").datetime.now(__import__("datetime").timezone.utc)
+            existing.updated_at = _now()
             await s.commit()
             return existing.to_dict()
         vm = VirtualMachine(name=name, os=p["os"], vcpus=p["vcpus"],
@@ -233,7 +240,7 @@ async def start(name: str, image: str) -> dict:
 
     vm.qemu_pid = proc.pid
     vm.status = "running"
-    vm.updated_at = __import__("datetime").datetime.now(__import__("datetime").timezone.utc)
+    vm.updated_at = _now()
     async with SessionLocal() as s:
         row = await s.get(VirtualMachine, vm.id)
         row.qemu_pid = proc.pid
@@ -254,26 +261,23 @@ async def stop(name: str, force: bool = False) -> dict:
         return {"stopped": False, "reason": "VM is not running"}
     pid = vm.qemu_pid
     try:
-        import signal as _sig
-        _p = asyncio.create_subprocess_exec("kill", str(pid))
-        await asyncio.wait_for(_p.communicate(), timeout=5)
-        # give QEMU a moment to shut down gracefully, then SIGKILL if forced
+        os.kill(pid, signal.SIGTERM)
         for _ in range(10):
             if _pid_alive(pid) is False:
                 break
             await asyncio.sleep(1)
         if _pid_alive(pid) is not False and force:
-            import signal as _sig2
-            _p2 = asyncio.create_subprocess_exec("kill", "-9", str(pid))
-            await asyncio.wait_for(_p2.communicate(), timeout=5)
-    except (OSError, asyncio.TimeoutError) as exc:
+            os.kill(pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass  # already gone
+    except OSError as exc:
         return {"stopped": False, "reason": f"kill failed: {exc}"}
     async with SessionLocal() as s:
         row = await s.get(VirtualMachine, vm.id)
         if row:
             row.status = "defined"
             row.qemu_pid = None
-            row.updated_at = __import__("datetime").datetime.now(__import__("datetime").timezone.utc)
+            row.updated_at = _now()
             await s.commit()
     _journal("vm_stopped", name)
     return {"stopped": True, "name": name}
@@ -281,7 +285,6 @@ async def stop(name: str, force: bool = False) -> dict:
 
 def _pid_alive(pid: int) -> bool | None:
     try:
-        import os
         os.kill(pid, 0)
         return True
     except ProcessLookupError:

@@ -1,0 +1,27 @@
+# NACHTKLAUE — systemd USER unit (no root needed).
+#
+# Install:
+#   cp nachtklaue.service ~/.config/systemd/user/nachtklaue.service
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now nachtklaue
+# Optional (start at login, survive logout):
+#   loginctl enable-linger <user>
+#
+# Check:  systemctl --user status nachtklaue   |   journalctl --user -u nachtklaue -f
+[Unit]
+Description=NACHTKLAUE autonomous cybersecurity platform (backend + dashboard)
+After=network-online.target
+
+[Service]
+WorkingDirectory=/home/user/Documents/game3/nachtklaue
+ExecStart=/home/user/Documents/game3/nachtklaue/venv/bin/python -m app.run
+Restart=on-failure
+RestartSec=5
+# Resource hygiene: keep the worker bounded (dashboard is the consumer)
+CPUWeight=50
+MemoryMax=2G
+TimeoutStopSec=20
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=default.target

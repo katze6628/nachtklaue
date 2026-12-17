@@ -22,7 +22,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from app.config import settings, PROJECT_ROOT, REPORTS_DIR
+from app.config import settings, PROJECT_ROOT, REPORTS_DIR, LOGS_DIR
 from app.database import Base, engine as db_engine, SessionLocal, ScanResult, Vulnerability
 from app.agent.engine import engine
 from app.ws import hub
@@ -32,12 +32,40 @@ from app.routers import tasks as tasks_router
 from app.services.scope import check_scope, ScopeViolation
 from app.modules import (
     adversary, exploit, forensics, linuxsec, malware,
-    network, password, vuln, websec, windows,
+    network, packets, password, vuln, websec, windows,
 )
 from app import vm
 
-logging.basicConfig(level=logging.INFO,
-                    format="%(asctime)s %(name)s %(levelname)s %(message)s")
+def _setup_logging() -> None:
+    """Root logging with a rotating file handler (T-305).
+
+    Captures app loggers and uvicorn's loggers (they propagate to root)
+    into data/logs/nachtklaue.log, rotated at settings.log_max_bytes,
+    keeping settings.log_backup_count backups. Console output is kept.
+    """
+    from logging.handlers import RotatingFileHandler
+    root = logging.getLogger()
+    root.setLevel(logging.INFO)
+    fmt = logging.Formatter("%(asctime)s %(name)s %(levelname)s %(message)s")
+    stream = logging.StreamHandler()
+    stream.setFormatter(fmt)
+    root.addHandler(stream)
+    try:
+        fh = RotatingFileHandler(
+            LOGS_DIR / "nachtklaue.log",
+            maxBytes=settings.log_max_bytes,
+            backupCount=settings.log_backup_count,
+            encoding="utf-8")
+        fh.setFormatter(fmt)
+        root.addHandler(fh)
+    except OSError:
+        pass  # read-only logs dir: console still works
+    # uvicorn configures its own loggers with propagate=False; capture them
+    for name in ("uvicorn", "uvicorn.error", "uvicorn.access"):
+        logging.getLogger(name).propagate = True
+
+
+_setup_logging()
 log = logging.getLogger("nkt.main")
 
 
@@ -78,7 +106,7 @@ async def _hardware_broadcast() -> None:
     while True:
         try:
             snap = await host.full_snapshot()
-            await hub.broadcast("hardware", {"summary": snap.get("summary", {})})
+            await hub.broadcast("hardware", snap)
         except Exception:  # noqa: BLE001
             pass
         await asyncio.sleep(10)
@@ -213,7 +241,16 @@ async def vuln_inventory(limit: int = 50):
 
 @vuln_router.get("/lookup/{cve}")
 async def vuln_lookup(cve: str):
-    return await vuln.lookup_cve(cve.upper())
+    try:
+        return await vuln.lookup_cve(cve.upper())
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    except LookupError as exc:
+        # "not found in NVD" vs. network failure — both map to a non-5xx.
+        msg = str(exc)
+        if msg.startswith(f"CVE {cve.upper()} not found"):
+            raise HTTPException(404, msg)
+        raise HTTPException(502, msg)
 
 
 @vuln_router.post("")
@@ -620,6 +657,47 @@ def _render_report_html(title: str, data: dict) -> str:
 
 
 app.include_router(reports_router)
+
+
+# ---------------------------------------------------------------------------
+# Packet Analyzer
+# ---------------------------------------------------------------------------
+pk_router = APIRouter(prefix="/api/packets", tags=["packets"])
+
+
+class CaptureBody(BaseModel):
+    interface: str = "any"
+    seconds: float = 10.0
+    filter_expr: str = ""
+    target: str = ""
+
+
+@pk_router.get("/readiness")
+async def pk_readiness():
+    return await packets.readiness()
+
+
+@pk_router.get("/captures")
+async def pk_captures():
+    return {"captures": packets.list_captures()}
+
+
+@pk_router.post("/capture")
+async def pk_capture(body: CaptureBody):
+    return await packets.capture(
+        body.interface, seconds=body.seconds,
+        filter_expr=body.filter_expr, target=body.target)
+
+
+@pk_router.post("/analyze/{name}")
+async def pk_analyze(name: str):
+    try:
+        return packets.analyze(name)
+    except (LookupError, ValueError) as exc:
+        raise HTTPException(404, str(exc))
+
+
+app.include_router(pk_router)
 
 
 # ---------------------------------------------------------------------------

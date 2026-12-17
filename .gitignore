@@ -1,0 +1,28 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.venv/
+venv/
+# runtime data (keep the folder, not its contents)
+data/*
+!data/.gitkeep
+reports/*
+!reports/.gitkeep
+evidence/*
+!evidence/.gitkeep
+logs/*
+!logs/.gitkeep
+captures/*
+!captures/.gitkeep
+# runtime artifacts (never committed)
+*.db
+*.pid
+# OS / editor
+.DS_Store
+*.swp
+.vscode/
+.idea/
+# frontend build artifacts (if a build is ever added)
+node_modules/

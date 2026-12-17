@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>NACHTKLAUE — Autonomous Cybersecurity Framework</title>
+  <link rel="stylesheet" href="/styles.css" />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M6 4 L16 12 L26 4 L26 26 L16 30 L6 26 Z' fill='%23c8452c'/%3E%3Ccircle cx='12' cy='16' r='2' fill='%23ffd27a'/%3E%3Ccircle cx='20' cy='16' r='2' fill='%23ffd27a'/%3E%3C/svg%3E" />
+</head>
+<body>
+  <div id="app" class="shell">
+    <aside class="sidebar" id="sidebar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 32 32" width="30" height="30">
+            <path d="M5 4 L16 13 L27 4 L27 27 L16 31 L5 27 Z" fill="#c8452c"/>
+            <circle cx="12" cy="17" r="2.1" fill="#ffd27a"/>
+            <circle cx="20" cy="17" r="2.1" fill="#ffd27a"/>
+          </svg>
+        </span>
+        <div class="brand-text">
+          <span class="brand-name">NACHTKLAUE</span>
+          <span class="brand-sub">Autonomous Cybersecurity</span>
+        </div>
+      </div>
+      <nav class="nav" id="nav"></nav>
+      <div class="sidebar-foot">
+        <div class="conn" id="conn"><span class="dot"></span> connecting…</div>
+        <div class="ver" id="ver">v1.0.0</div>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <div class="topbar-title" id="topbar-title">Overview</div>
+        <div class="topbar-controls">
+          <span class="pill" id="health-pill"><span class="dot dot-idle"></span> —</span>
+          <button class="btn btn-ghost" data-ctl="pause" title="Pause autonomous execution">⏸ Pause</button>
+          <button class="btn btn-ghost" data-ctl="resume" title="Resume autonomous execution">▶ Resume</button>
+          <button class="btn btn-ghost" data-ctl="stop" title="Stop (drain in-flight)">⏹ Stop</button>
+          <button class="btn btn-danger" data-ctl="emergency" title="Emergency shutdown (cancel all)">⬛ Emergency</button>
+        </div>
+      </header>
+      <section class="content" id="content">
+        <div class="loading">Initialising command centre…</div>
+      </section>
+    </main>
+  </div>
+  <script type="module" src="/js/app.js"></script>
+</body>
+</html>

@@ -41,13 +41,13 @@ async def detect():
 
 @router.get("/roles")
 async def list_roles():
-    return {"roles": {k: v for k, v in agent_roles.roles().items()},
+    return {"roles": await agent_roles.roles(),
             "note": "Logical roles sharing one sequential local model process."}
 
 
 @router.post("/chat")
 async def chat(body: ChatBody):
-    if body.role not in agent_roles.roles():
+    if body.role not in agent_roles.ROLES:
         raise HTTPException(400, f"unknown role {body.role}")
     try:
         return await agent_roles.ask(body.role, body.message, model=body.model,
@@ -58,7 +58,7 @@ async def chat(body: ChatBody):
 
 @router.post("/chat/stream")
 async def chat_stream(body: ChatBody):
-    if body.role not in agent_roles.roles():
+    if body.role not in agent_roles.ROLES:
         raise HTTPException(400, f"unknown role {body.role}")
 
     async def gen():
@@ -76,7 +76,7 @@ async def chat_stream(body: ChatBody):
 
 @router.get("/history/{role}")
 async def history(role: str, limit: int = 30):
-    if role not in agent_roles.roles():
+    if role not in agent_roles.ROLES:
         raise HTTPException(404, "unknown role")
     return await agent_roles.history(role, limit=limit)
 

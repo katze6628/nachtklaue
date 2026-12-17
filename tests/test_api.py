@@ -159,3 +159,29 @@ def test_websocket_live_channel(client):
         assert "event" in msg and "data" in msg
         assert msg["event"] in ("hardware", "task:control")
 
+
+def test_network_scan_accepts_depth_param(client):
+    """Regression: POST /api/network/scan used to 500 with 'unexpected
+    keyword argument depth' — the route passes depth to the module, so the
+    module must honour it. Quick depth against in-scope loopback must be 200
+    and record the requested depth."""
+    r = client.post("/api/network/scan", json={
+        "target": "127.0.0.1", "ports": [22, 80], "depth": "quick"})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["depth"] == "quick"
+    assert "summary" in body and "scan_id" in body
+
+
+def test_network_scan_out_of_scope_403(client):
+    """The scope gate must refuse a non-lab target with 403, never 500."""
+    r = client.post("/api/network/scan", json={
+        "target": "8.8.8.8", "ports": [80], "depth": "quick"})
+    assert r.status_code == 403
+
+
+def test_vuln_lookup_malformed_400(client):
+    """A malformed CVE id must be rejected with 400 (validation), not 500."""
+    r = client.get("/api/vuln/lookup/not-a-cve")
+    assert r.status_code == 400
+

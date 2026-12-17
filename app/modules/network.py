@@ -15,7 +15,6 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import json
-import socket
 import time
 from datetime import datetime
 
@@ -54,6 +53,30 @@ async def _tcp_probe(host: str, port: int, timeout: float = 1.0) -> bool:
         return False
 
 
+async def _banner_probe(host: str, port: int, timeout: float = 2.0) -> str:
+    """Open a TCP connection and read the server's greeting (no bytes sent).
+
+    Best-effort service identification for 'full' depth scans. Returns "" on
+    any timeout/error. Purely passive — never sends data.
+    """
+    try:
+        reader, writer = await asyncio.wait_for(
+            asyncio.open_connection(host, port), timeout=timeout)
+    except (OSError, asyncio.TimeoutError):
+        return ""
+    try:
+        data = await asyncio.wait_for(reader.read(120), timeout=timeout)
+        return data.decode("utf-8", "replace").strip()
+    except (asyncio.TimeoutError, OSError):
+        return ""
+    finally:
+        writer.close()
+        try:
+            await writer.wait_closed()
+        except (ConnectionError, OSError):
+            pass
+
+
 async def _ping(host: str, count: int = 2, timeout: float = 1.0) -> dict:
     cmd = ["ping", "-c", str(count), "-W", str(int(timeout)), host]
     try:
@@ -80,34 +103,44 @@ def _arp_table() -> list[dict]:
 
 
 async def scan(target: str, ports: list[int] | None = None,
-               ping: bool = True) -> dict:
-    """Scan a scope-checked host: ICMP + TCP connect inventory."""
+               ping: bool = True, depth: str = "quick") -> dict:
+    """Scan a scope-checked host: ICMP + TCP connect inventory.
+
+    depth: "quick"  -> fast connect probe, 1.0 s per port, no banner.
+           "full"   -> longer 3.0 s timeout + passive banner read on open ports.
+    """
     check_scope(target)
     host = (ipaddress.ip_network(target, strict=False).network_address
             if "/" in target else target)
     ports = ports or DEFAULT_PORTS
+    full = depth == "full"
+    probe_timeout = 3.0 if full else 1.0
 
     result: dict = {
-        "target": target, "host": str(host),
+        "target": target, "host": str(host), "depth": depth,
         "started_at": datetime.now().isoformat(),
-        "method": "icmp-ping + async tcp-connect",
+        "method": ("icmp-ping + async tcp-connect" + (" + passive banner"
+                     if full else "")),
         "icmp": {}, "ports": [], "summary": {},
     }
     if ping:
         result["icmp"] = await _ping(str(host))
 
     t0 = time.monotonic()
-    checks = [asyncio.create_task(_tcp_probe(str(host), p)) for p in ports]
+    checks = [asyncio.create_task(_tcp_probe(str(host), p,
+                                             timeout=probe_timeout))
+              for p in ports]
     for port, coro in zip(ports, checks):
         try:
-            open_now = await asyncio.wait_for(coro, timeout=5)
+            open_now = await asyncio.wait_for(coro, timeout=probe_timeout + 4)
         except asyncio.TimeoutError:
             open_now = False
         if open_now:
-            result["ports"].append({
-                "port": port, "state": "open",
-                "service": COMMON_PORTS.get(port, "unknown"),
-            })
+            entry = {"port": port, "state": "open",
+                     "service": COMMON_PORTS.get(port, "unknown")}
+            if full:
+                entry["banner"] = await _banner_probe(str(host), port)
+            result["ports"].append(entry)
     result["scan_duration_s"] = round(time.monotonic() - t0, 2)
     result["summary"] = {
         "hosts_up": int(result.get("icmp", {}).get("alive", False)),
