@@ -4,7 +4,7 @@
 > Priority: `P0` critical · `P1` high · `P2` medium · `P3` low.
 > Dependencies listed explicitly. Never start a task whose deps are not DONE.
 >
-> Last updated: 2026-12-17.
+> Last updated: 2026-12-18.
 
 ## IN PROGRESS
 
@@ -41,6 +41,7 @@
 
 | ID | Task | Verified |
 |----|------|----------|
+| T-318 | **WINDOWJUMPER:** most destructive/automated, Windows-specific module — 15 capabilities (9 real local/synthetic destructive runners: AES-GCM ransomware, NTLM hash kill, SAM/registry/evtx/PE/sector/Kerberos/WMI; 2 real loopback protocol attackers: SMB1 tree-connect + RDP X.224/T.125; 1 fully-automated `auto_chain` 11-step chain; 3 PUBLIC-mode caps double-gated by consent gate + platform public mode). Server-side consent gate: attestation phrase → one-shot token → 30 s cooldown (`NKT_WJ_COOLDOWN_S`); forged/replayed/skipped = 403. Public caps 403 while public mode OFF, before any network I/O | 2026-12-18: 25 new tests (gate contract, scope-boundary, genuine-behavior real MD4/AES-GCM/PE/byte-destruction/loopback sockets, e2e over HTTP); suite **169 passed**; pushed to GitHub `17893cd` |
 | T-307 | **GPU sysfs fallback:** `host._probe_gpu` falls back to pure amdgpu sysfs (hwmon temp, `gpu_busy_percent`, VRAM bytes, PCI-id SKU mapping) when `rocm-smi` is absent; `GpuState.source` records provenance (`rocm-smi` \| `sysfs`); frontend badge updated | 2026-12-17: 3 deterministic monkeypatched tests (sensors read, absent card, source in dict); live probe on this host returns `source: rocm-smi` |
 | T-308 | **Linux package-vulnerability audit:** `linuxsec._package_vuln_audit` — offline apt security-upgrade detection (authoritative) + online OSV/Debian CVE enrichment by installed version (`querybatch`), deduped by source, offline-degrading; wired into `scan_linux` as `package_vuln` section + summary field | live 2026-12-17: 2416 pkgs, 41 pending security upgrades (CVE-enriched), 247 tracked-CVE/no-local-fix, no overlap; 5 new deterministic tests, suite 68 passed |
 | T-301 | Phase 3 virtualization management: `/api/vm/*` capability probe (KVM/QEMU/libvirt/docker), 4 lab profiles w/ isolation, RAM guards, max-2-concurrent, start/stop, journal | `vm.status()` 2026-12-17: QEMU 10.0.13 detected, `svm` flag, ~20 GB free; `start()` correctly refuses TCG fallback (no `/dev/kvm` in sandbox); code cleaned (os.kill stop path, `_now()`) |

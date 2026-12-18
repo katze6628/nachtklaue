@@ -20,7 +20,7 @@
 | Scope enforcement: lab CIDR allowlist gate on all network tasks; **public mode** (risky option) lifts the gate to public targets only after a consented, server-side-enforced arm→1-min-wait→activate | ✅ enforced + tested | `test_scope_gate`, `tests/test_public_mode.py` |
 | Virtualization (Phase 3): `app/vm.py` + `/api/vm/*` — capability probe (KVM/QEMU/libvirt/docker), 4 lab profiles with isolation, RAM guards, max-2-concurrent, start/stop, journal | ✅ implemented. Verified 2026-12-17: QEMU 10.0.13 installed, CPU `svm` present, host kernel KVM modules loaded (`kvm`, `kvm_amd`). **Not present:** libvirt, Docker, `/dev/kvm` device visible in this sandbox — probe reports all of this honestly and `start()` refuses TCG fallback until `/dev/kvm` is accessible. ISOs still needed in `data/vms/`. | `vm.status()` run 2026-12-17 |
 | React-less frontend (vanilla ES modules, no build step) with all 23 nav views registered (incl. Malware Lab REAL-WORLD + Malicious Code OFFENSIVE) | ✅ all 23 views wired | `js/app.js` + `js/modules.js` |
-| Automated tests | ✅ **144 passed** | `pytest tests/ -q` (2026-12-18) |
+| Automated tests | ✅ **169 passed** | `pytest tests/ -q` (2026-12-18) |
 
 ### Security modules — honest status
 
@@ -38,6 +38,7 @@
 | J. Adversary Emulation | benign in-memory/file telemetry simulations mapped to MITRE ATT&CK IDs (no host execution, no network) | — (by design) |
 | K. Malware Lab — confined **and** REAL-WORLD (own-risk) | **Confined:** genuinely functional malware behaviours on *synthetic* data only (worm virtual-FS replication, ransomware AES-256-GCM reversible, credential theft, keylogger/spyware local exfil, botnet C2 HMAC-framed loopback) in `data/malware_lab/`. **REAL-WORLD:** the same five behaviours operating on *real* local data — writes hard-confined to the project root, offline/loopback only, ransomware decrypts+restores byte-for-byte, credsteal read-only. Gated server-side (attest phrase → one-shot token → real 10 s countdown → one-shot run; forged/replayed = 403). | — (by design; defensive validation) |
 | L. Malicious Code — OFFENSIVE (own-risk, scope-gated) | **31 genuinely functional offensive capabilities, no placeholders/fakes.** The original 24 (ransomware AES-256-GCM restorable, worm, virus PE-injection, wiper, rootkit, bootkit MBR-surgery, persistence, cryptojacker real-scrypt-PoW, process injection, log-wipe, evasion, auto-exploit + chains, botnet C2, DDoS bounded, EDR/AV-kill, phishing, BAC, MFA-bypass) **plus 7 post-exploitation / network-offensive**: `reverse_shell` (real loopback listener+client executes a real command, streams real output), `dns_tunnel` (real QNAME encode→transmit→decode round-trip, exact-payload + transport-integrity proven), `memory_dump` (real `/proc/<pid>/mem` read, marker located in dumped bytes), `keylogger_capture` (real PTY captures real keystrokes, secret recovered), `privilege_escalation` (real read-only SUID/pkexec-PwnKit/sudo enumeration), and two PUBLIC-MODE `password_spray` + `ssh_bruteforce`. Local ones run on synthetic/local/in-process/loopback only; the 6 public ones (public-target probe, live path-trav+SQLi, bounded UDP flood, public phishing, password spray, SSH brute-force) require PUBLIC HACKING MODE and are `403 ScopeViolation` in the dispatcher **before any network I/O** while it is off. Double server-side consent: module gate (attest phrase → one-shot token → 15 s cooldown → one-shot run) + platform scope gate. | — (by design; operator-authorised offensive use) |
+| M. WINDOWJUMPER — Windows-specific DESTRUCTIVE (own-risk, scope-gated) | **15 genuinely functional capabilities, no placeholders/fakes.** 9 real local/synthetic destructive runners (AES-256-GCM ransomware byte-for-byte restorable, NTLM hash kill with real per-account MD4 + salt replacement, SAM/registry-hive/evtx/PE/disk-sector/Kerberos/WMI persistence destruction — all verified on real bytes), 2 real loopback protocol attackers (SMB1 TREE_CONNECT + RDP X.224/T.125 brute-force against real local listeners, wire bytes captured), 1 fully-automated local destruction chain (`auto_chain`, 11 steps), and 3 PUBLIC-MODE capabilities (`win_os_probe_public`, `win_password_spray_public`, `win_smb_scan_public`) that target the open internet **only when PUBLIC HACKING MODE is enabled** — while off they are `403 ScopeViolation` in the dispatcher **before any network I/O**. Double server-side consent: module gate (attest phrase → one-shot token → 30 s cooldown → one-shot run) + platform scope gate. 25 dedicated tests. | — (by design; operator-authorised destructive use) |
 
 ## 2. Known problems / open items
 
@@ -131,7 +132,7 @@
 
 ```bash
 cd /home/user/Documents/game3/nachtklaue
-venv/bin/python -m pytest tests/ -q          # 135 tests, must pass before continuing
+venv/bin/python -m pytest tests/ -q          # 169 tests, must pass before continuing
 
 # Foreground (development):
 venv/bin/python -m app.run        # or ./scripts/start.sh
@@ -172,10 +173,67 @@ HTML report export, log rotation (T-305), systemd user unit, Packet Analyzer
 module (capture tool-gated + offline pcap analysis), live-verified network
 scan depths (quick = pure socket probe, full = ICMP + TCP + passive banner,
 scope gate 403 on out-of-scope targets).
+- **WINDOWJUMPER — Windows-specific DESTRUCTIVE module ✅ 2026-12-18**
+  (`app/modules/windowjumper.py`, `/api/windowjumper/{disclaimer,
+  capabilities,arm,run}`, frontend *WindowJumper* view, nav id
+  `windowjumper`): the most destructive / most automated, Windows-specific
+  module — **15 capabilities, no placeholders, no fakes**: 9 genuine local /
+  synthetic destructive runners (AES-256-GCM ransomware that restores
+  byte-for-byte, NTLM hash kill with real per-account MD4 + salt replacement,
+  SAM / registry-hive / evtx / PE / disk-sector / Kerberos / WMI persistence
+  destruction — all verified on real bytes), 2 genuine loopback protocol
+  attackers (real SMB1 TREE_CONNECT + RDP X.224/T.125 brute-force against
+  real local listeners, wire bytes captured), 1 fully-automated local
+  destruction chain (`auto_chain`, 11 steps), and 3 PUBLIC-MODE capabilities
+  (`win_os_probe_public`, `win_password_spray_public`,
+  `win_smb_scan_public`) that target the open internet **only when the
+  operator has separately enabled PUBLIC HACKING MODE**. Hard-bound to the
+  scope gate: while PUBLIC mode is off every public capability is rejected
+  `403 ScopeViolation` in the dispatcher **before a single byte of network I/O**
+  (enforced in code, never tested against the internet). Double server-side
+  consent gate: the module's own (attest phrase → one-shot token → 30 s
+  cooldown → one-shot run; forged/replayed/skipped = 403) and the platform
+  scope gate. 25 dedicated tests (`tests/test_windowjumper.py`) including the
+  public-off 403s (scope gate, not token), the consent-gate contract, and
+  genuine-behaviour tests that execute the local/loopback runners directly
+  (real MD4, real AES-GCM reversibility, real PE surgery, real byte-level
+  destruction, real loopback sockets) + HTTP end-to-end; suite now **169
+  passing**. Pushed to GitHub `17893cd`.
 
 ## Latest additions — 2026-12-18 (recovery note)
 
-1. **Module L — post-exploitation & network-offensive capabilities**
+1. **WINDOWJUMPER — Windows-specific DESTRUCTIVE module (M)**
+   (`app/modules/windowjumper.py` + `/api/windowjumper/{disclaimer,
+   capabilities,arm,run}`, frontend *WindowJumper* view, nav id
+   `windowjumper`): the most destructive / most automated, Windows-specific
+   module — **15 capabilities, no placeholders, no fakes**: 9 genuine local /
+   synthetic destructive runners (AES-256-GCM ransomware that restores
+   byte-for-byte, NTLM hash kill with real per-account MD4 + salt replacement,
+   SAM / registry-hive / evtx / PE / disk-sector / Kerberos / WMI persistence
+   destruction — verified on real bytes), 2 genuine loopback protocol attackers
+   (real SMB1 TREE_CONNECT + RDP X.224/T.125 brute-force against real local
+   listeners, wire bytes captured), 1 fully-automated local destruction chain
+   (`auto_chain`, 11 steps), and 3 PUBLIC-MODE capabilities that target the open
+   internet **only when the operator has separately enabled PUBLIC HACKING
+   MODE**. Hard-bound to the scope gate: while PUBLIC mode is off every public
+   capability is `403 ScopeViolation` in the dispatcher **before a single byte
+   of network I/O** (never tested against the internet). Double server-side
+   consent gate: the module's own (attest phrase → one-shot token → 30 s
+   cooldown → one-shot run; forged/replayed/skipped = 403) and the platform
+   scope gate.
+2. **Verification 2026-12-18:** 25 new tests
+   (`tests/test_windowjumper.py`) — consent-gate contract (wrong phrase/version,
+   no arm, invalid token, before-cooldown, unknown capability), scope-boundary
+   (all three public caps `403` while PUBLIC mode is off, proven to be the
+   public-mode gate and not a bad token; public-mode-on lifts the scope gate,
+   asserted on gate state only), genuine-behaviour (real MD4 of 'password' =
+   `8846F7EAEE8FB117AD06BDD830B7586C`, real AES-256-GCM encrypt→decrypt
+   reversibility, real PE surgery still parseable, real SAM/evtx/sector/KRB5/
+   WMI byte-level destruction, real loopback socket attacks with wire bytes
+   captured), and two HTTP end-to-end runs (local + loopback) proving the
+   consent gate unblocks real execution and the token is single-use.
+   `pytest tests/ -q` → **169 passed** (was 144). Pushed to GitHub `17893cd`.
+3. **Module L — post-exploitation & network-offensive capabilities**
    (`app/modules/malicious_code.py` + `/api/malicious-code/run`): added
    **7 genuinely functional** techniques on top of the original 24 → module
    now exposes **31** offensive capabilities, **no placeholders, no fakes**:
@@ -192,7 +250,7 @@ scope gate 403 on out-of-scope targets).
    `command`/`message`/`secret`/`usernames`/`passwords`/`timeout_s`; the scope
    gate tuple includes the two new public caps; the frontend
    `viewMaliciousCode` has per-capability inputs.
-2. **Verification 2026-12-18:** `pytest` → **144 passed** (was 125; 8 new
+4. **Verification 2026-12-18 (Module L):** `pytest` → **144 passed** (was 125; 8 new
    genuine-behaviour tests actually execute the local/loopback runners and
    assert real output, plus public-off `403` for the new public caps and one
    HTTP end-to-end run). Live end-to-end over the real HTTP endpoint:

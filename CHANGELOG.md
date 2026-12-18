@@ -5,6 +5,63 @@
 >
 > Last updated: 2026-12-18.
 
+## [Unreleased / session] — 2026-12-18
+
+### Added
+- **WINDOWJUMPER — Windows-specific DESTRUCTIVE module (own risk, hard-bound
+  to the scope gate).** New module `app/modules/windowjumper.py` +
+  `/api/windowjumper/{disclaimer,capabilities,arm,run}` routes + a dedicated
+  frontend page (`modules.js` `viewWindowJumper`, nav id `windowjumper`,
+  "🪖 WindowJumper · DESTRUCTIVE"). The most destructive / most automated,
+  **Windows-specific** module — **15 capabilities, no placeholders, no fakes**:
+    * **genuine LOCAL / synthetic destructive runners** (run anywhere, writes
+      confined to `data/windowjumper/`, no third party): ransomware (real
+      AES-256-GCM, byte-for-byte restorable), NTLM hash kill (real per-account
+      MD4 + salt replacement), SAM-hive destruction, registry-hive destruction,
+      event-log (evtx) destruction, PE executable destruction, disk-sector
+      wipe, Kerberos (krbtgt) destruction, WMI persistence destruction — all
+      verified on real bytes.
+    * **genuine loopback protocol attackers** (real sockets, wire bytes
+      captured): SMB1 TREE_CONNECT brute-force and RDP (X.224 / T.125)
+      brute-force against real local listeners.
+    * **fully-automated local destruction chain** (`auto_chain`, 11 steps).
+    * **3 PUBLIC-MODE capabilities** (`win_os_probe_public`,
+      `win_password_spray_public`, `win_smb_scan_public`) that target the open
+      internet **only when the operator has separately enabled PUBLIC HACKING
+      MODE**.
+  **Hard-bound to the scope gate:** while PUBLIC mode is OFF every public
+  capability is rejected with a `403 ScopeViolation` in the dispatcher **before
+  a single byte of network I/O is sent** — so the operator's "test only
+  locally, never on public institutions" requirement is the *default and
+  enforced* behaviour, not a promise.
+  **Consent is enforced SERVER-SIDE, not just in the UI** — two independent
+  gates. (1) the windowjumper consent gate:
+  `GET /windowjumper/disclaimer` →
+  `POST /windowjumper/arm` (attest phrase → one-shot token) →
+  `POST /windowjumper/run` (requires the valid token **AND** that the 30 s
+  cooldown has elapsed, then consumes the token). (2) the platform **scope
+  gate** (`app/services/scope.py`), which stays closed for public targets until
+  PUBLIC HACKING MODE is separately switched on. A forged/replayed request that
+  skips the attestation or races the cooldown is `403`; a public target while
+  PUBLIC mode is off is `403` regardless of token.
+  **Tests:** `tests/test_windowjumper.py` (25) — consent-gate contract (wrong
+  phrase/version, no arm, invalid token, before-cooldown, unknown capability),
+  scope-boundary (all three public caps `403` while PUBLIC mode is off, proven
+  to be the public-mode gate and not a bad token; public-mode-on lifts the
+  scope gate, asserted on gate state only), genuine-behaviour tests that
+  execute the local/loopback runners directly (real MD4 of "password" =
+  `8846F7EAEE8FB117AD06BDD830B7586C`, real AES-256-GCM encrypt→decrypt
+  reversibility, real PE surgery still parseable, real SAM/evtx/sector/KRB5/WMI
+  byte-level destruction, real loopback socket attacks with wire bytes captured),
+  and two HTTP end-to-end runs (local + loopback) proving the consent gate
+  unblocks real execution and the token is single-use. Full suite is now
+  **169 passing** (was 144).
+  Committed + pushed: `17893cd`.
+
+### Verified (live, 2026-12-18)
+- **Test suite: 169 passed** (`pytest tests/ -q`), including the 25 new
+  WINDOWJUMPER tests. No regression.
+
 ## [Unreleased / session] — 2026-12-17
 
 ### Added
