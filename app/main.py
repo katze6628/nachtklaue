@@ -576,6 +576,13 @@ class McRunBody(BaseModel):
     dry_run: bool | None = None
     create_disk: bool | None = None
     payload_b64: str | None = Field(default=None, max_length=2000)
+    # post-exploitation / offensive-knob fields (forwarded only when accepted)
+    command: str | None = Field(default=None, min_length=2, max_length=2000)
+    message: str | None = Field(default=None, min_length=2, max_length=4000)
+    secret: str | None = Field(default=None, min_length=2, max_length=2000)
+    usernames: list[str] | None = Field(default=None, min_length=1, max_length=64)
+    passwords: list[str] | None = Field(default=None, min_length=1, max_length=64)
+    timeout_s: float | None = Field(default=None, ge=0.5, le=30.0)
 
 
 @mcode_router.get("/disclaimer")
@@ -613,7 +620,8 @@ async def mc_run(body: McRunBody):
           ("target", "target_dir", "target_file", "exploit", "service", "port",
            "n_files", "n_nodes", "n_bots", "n_cycles", "n_extra", "n_messages",
            "max_generations", "duration_s", "rps", "restore", "dry_run",
-           "create_disk", "payload_b64")
+           "create_disk", "payload_b64", "command", "message", "secret",
+           "usernames", "passwords", "timeout_s")
           if getattr(body, k) is not None}
     try:
         # SERVER-SIDE consent gate: verify the one-shot arm token, enforce the

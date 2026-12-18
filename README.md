@@ -27,7 +27,7 @@ Honest status (details in [`DEVELOPMENT_STATUS.md`](DEVELOPMENT_STATUS.md)):
 | Password auditing (hash identification, entropy, offline crack with bundled synthetic wordlist) | ✅ working (hashcat/john tool-gated for GPU) |
 | Network recon, web security, forensics timelines, adversary emulation (ATT&CK) | ✅ frameworks working; external tools tool-gated |
 | Virtualization management (KVM/QEMU profiles, isolation, RAM guards) | ✅ implemented; starting VMs needs host-admin steps (below) |
-| Malicious Code — OFFENSIVE (own-risk) | ✅ 24 genuinely functional capabilities, scope-gated: public ones `403` until PUBLIC mode is on, and they send no packet until then |
+| Malicious Code — OFFENSIVE (own-risk) | ✅ 31 genuinely functional capabilities (24 original + 7 post-exploit / network-offensive), scope-gated: public ones `403` until PUBLIC mode is on, and they send no packet until then |
 
 Tool-gated capabilities (nmap, hashcat, Ghidra, YARA, TSK, Impacket, …)
 report `installed: false` in the Tool Manager until you install them —
@@ -114,15 +114,15 @@ Exit code 0 on both means the platform is healthy.
   run is logged with target + timestamp. **Use at your own risk** — while
   active, real packets from your host may reach third parties. Disabling
   public mode restores the lab-only scope gate immediately.
-- **Malicious Code — OFFENSIVE is double-gated.** Its 24 capabilities run
+- **Malicious Code — OFFENSIVE is double-gated.** Its 31 capabilities run
   under (1) a module consent gate (attest phrase → one-shot token → 15 s
   cooldown → one-shot run; forged/replayed = `403`) and (2) the scope gate
   above. Local/in-process/loopback capabilities run on synthetic or
-  in-project data; the four **public** capabilities (public-target probe,
-  live path-trav + SQLi, bounded UDP flood, public phishing) are rejected
-  with `403 ScopeViolation` **before any network I/O** until public mode is
-  on — so "test only locally, never on public institutions" is the enforced
-  default.
+  in-project data; the six **public** capabilities (public-target probe,
+  live path-trav + SQLi, bounded UDP flood, public phishing, password spray,
+  SSH brute-force) are rejected with `403 ScopeViolation` **before any
+  network I/O** until public mode is on — so "test only locally, never on
+  public institutions" is the enforced default.
 
 ## Enabling VMs (host-admin, one-time, needs sudo)
 

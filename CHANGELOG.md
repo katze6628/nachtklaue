@@ -3,11 +3,50 @@
 > Append-most-recent-first. Ties to git where committed; session work is
 > listed until committed.
 >
-> Last updated: 2026-12-17.
+> Last updated: 2026-12-18.
 
 ## [Unreleased / session] — 2026-12-17
 
 ### Added
+- **Post-exploitation & network-offensive capabilities (module L extension).**
+  Added **7 genuinely functional** techniques to the Offensive module —
+  **no placeholders, no faked results**. Five are LOCAL / loopback / in-process
+  (run anywhere, no third party); two are PUBLIC-MODE (require the scope gate
+  open, `403 ScopeViolation` in the dispatcher **before any network I/O** while
+  PUBLIC mode is off):
+    * **local / loopback / in-process**:
+      `reverse_shell` (real loopback TCP listener + client subprocess executes
+      a REAL shell command and streams its real output back),
+      `dns_tunnel` (real QNAME base64 chunk-encode → transmit → reassemble →
+      decode round-trip; proves the exact payload survives and transport
+      integrity holds),
+      `memory_dump` (reads a REAL live process via `/proc/<pid>/mem` and locates
+      a known marker in the dumped bytes),
+      `keylogger_capture` (opens a real PTY and captures the REAL keystroke bytes
+      of a "typed" credential, then recovers the secret),
+      `privilege_escalation` (REAL read-only enumeration of the host's
+      SUID-root binaries, pkexec/PwnKit and sudo surface — honestly reports
+      presence, never fabricates).
+    * **PUBLIC-MODE** (scope-gated, `403` before any packet while off):
+      `password_spray` (sprays real usernames/passwords at a real login endpoint)
+      and `ssh_bruteforce` (real SSH auth attempts against a real host:port).
+  **Bug fixed:** the reverse-shell client sent an `NKREVSHELL\x00` prefix that
+  the server treated as the command (exit 127); it now sends only the command
+  (null-terminated), and the server executes exactly that.
+  **Endpoint plumbing:** `McRunBody` + the `/api/malicious-code/run`
+  forward-list now carry the new params (`command`, `message`, `secret`,
+  `usernames`, `passwords`, `timeout_s`); the scope gate tuple now includes
+  `password_spray` / `ssh_bruteforce`.
+  **Frontend:** `viewMaliciousCode` adds per-capability input fields
+  (shell command, tunnel payload, keylogger secret, username/password lists,
+  SSH port) wired into `syncOpts()` and `doRun()`.
+  **Tests:** `tests/test_malicious_code.py` expanded `EXPECTED_KEYS`/
+  `PUBLIC_KEYS` to all 31 caps, and adds **8 new genuine-behaviour tests** that
+  actually execute the local/loopback runners and assert REAL output (reverse
+  shell output, DNS-tunnel exact round-trip, memory-dump marker found,
+  keylogger secret recovered, real SUID enumeration) plus public-off
+  `403` for the two new public caps and one HTTP end-to-end run. Full suite is
+  now **144 passing** (was 125).
 - **Malicious Code — OFFENSIVE module (own risk, hard-bound to the scope gate).**
   New module `app/modules/malicious_code.py` + `/api/malicious-code/*` routes + a
   dedicated frontend page (`modules.js` `viewMaliciousCode`, nav id

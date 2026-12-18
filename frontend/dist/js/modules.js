@@ -1433,7 +1433,8 @@ async function viewMaliciousCode(el) {
 
   // per-capability optional parameters (shown only when relevant)
   const pub = (k) => k === "public_target" || k === "exploit_public" ||
-                     k === "ddos_public" || k === "phishing_public";
+                     k === "ddos_public" || k === "phishing_public" ||
+                     k === "password_spray" || k === "ssh_bruteforce";
   const optTarget = h("div", { id: "mc-opt-target", style: "display:none" }, [
     h("label", {}, "Public target host (e.g. 93.184.216.34 or example.com)"),
     h("input", { id: "mc-target", placeholder: "public host or IP (PUBLIC mode required)" })]);
@@ -1467,13 +1468,29 @@ async function viewMaliciousCode(el) {
   const optBots = h("div", { id: "mc-opt-bots", style: "display:none" }, [
     h("label", {}, "Bot processes (loopback C2)"),
     h("input", { id: "mc-nbots", type: "number", value: "3", min: "1", max: "16" })]);
+  const optCommand = h("div", { id: "mc-opt-command", style: "display:none" }, [
+    h("label", {}, "Shell command to run (loopback reverse shell)"),
+    h("input", { id: "mc-command", value: "id; id -u", placeholder: "e.g. id; id -u" })]);
+  const optTunnelMsg = h("div", { id: "mc-opt-tunnelmsg", style: "display:none" }, [
+    h("label", {}, "Payload to tunnel (DNS tunnel round-trip)"),
+    h("input", { id: "mc-tunnelmsg", value: "NK-EXFIL-SECRET", placeholder: "text to encode/transmit/decode" })]);
+  const optKeystroke = h("div", { id: "mc-opt-keystroke", style: "display:none" }, [
+    h("label", {}, "Credential to 'type' (PTY keylogger capture)"),
+    h("input", { id: "mc-keystroke", value: "hunter2-secret-pass", placeholder: "credential string" })]);
+  const optUsers = h("div", { id: "mc-opt-users", style: "display:none" }, [
+    h("label", {}, "Usernames (comma-separated)"),
+    h("input", { id: "mc-users", value: "root,admin", placeholder: "root,admin,user" })]);
+  const optPasses = h("div", { id: "mc-opt-passes", style: "display:none" }, [
+    h("label", {}, "Passwords (comma-separated)"),
+    h("input", { id: "mc-passes", value: "password,admin,root", placeholder: "password,admin,root" })]);
   form.append(optTarget, optPort, optDur, optRps, optExploit, optService,
-              optFiles, optTargetDir, optBots);
+              optFiles, optTargetDir, optBots, optCommand, optTunnelMsg,
+              optKeystroke, optUsers, optPasses);
 
   function syncOpts() {
     const k = capSel.value;
     optTarget.style.display = pub(k) ? "" : "none";
-    optPort.style.display = (k === "ddos_public") ? "" : "none";
+    optPort.style.display = (k === "ddos_public" || k === "ssh_bruteforce") ? "" : "none";
     optDur.style.display = (k === "ddos" || k === "ddos_public" || k === "phishing" ||
                             k === "phishing_public" || k === "cryptojacker") ? "" : "none";
     optRps.style.display = (k === "ddos" || k === "ddos_public") ? "" : "none";
@@ -1484,6 +1501,12 @@ async function viewMaliciousCode(el) {
                                   k === "wiper" || k === "virus" ||
                                   k === "log_wipe") ? "" : "none";
     optBots.style.display = (k === "botnet") ? "" : "none";
+    optCommand.style.display = (k === "reverse_shell") ? "" : "none";
+    optTunnelMsg.style.display = (k === "dns_tunnel") ? "" : "none";
+    optKeystroke.style.display = (k === "keylogger_capture") ? "" : "none";
+    const ss = (k === "password_spray" || k === "ssh_bruteforce");
+    optUsers.style.display = ss ? "" : "none";
+    optPasses.style.display = ss ? "" : "none";
   }
   capSel.addEventListener("change", syncOpts);
   syncOpts();
@@ -1545,6 +1568,23 @@ async function viewMaliciousCode(el) {
       if (!t) { gateBtn.disabled = false; statusLine.textContent = "public target required"; return; }
       body.target = t;
       if (cap === "ddos_public") body.port = parseInt(document.getElementById("mc-port").value, 10) || 80;
+      if (cap === "ssh_bruteforce") body.port = parseInt(document.getElementById("mc-port").value, 10) || 22;
+      if (cap === "password_spray" || cap === "ssh_bruteforce") {
+        body.usernames = document.getElementById("mc-users").value.split(",").map(s => s.trim()).filter(Boolean);
+        body.passwords = document.getElementById("mc-passes").value.split(",").map(s => s.trim()).filter(Boolean);
+      }
+    }
+    if (cap === "reverse_shell") {
+      const c = document.getElementById("mc-command").value.trim();
+      if (c) body.command = c;
+    }
+    if (cap === "dns_tunnel") {
+      const m = document.getElementById("mc-tunnelmsg").value.trim();
+      if (m) body.message = m;
+    }
+    if (cap === "keylogger_capture") {
+      const s = document.getElementById("mc-keystroke").value.trim();
+      if (s) body.secret = s;
     }
     if (cap === "ddos" || cap === "ddos_public") {
       body.duration_s = parseFloat(document.getElementById("mc-dur").value) || 2;
