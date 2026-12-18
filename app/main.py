@@ -653,6 +653,121 @@ app.include_router(mcode_router)
 
 
 # ---------------------------------------------------------------------------
+# WINDOWJUMPER — most destructive / most automated, Windows-specific module.
+#
+# Same SERVER-SIDE consent contract as malicious-code, with its own WJ
+# attestation phrase / one-shot token / real cooldown (NKT_WJ_COOLDOWN_S).
+# Scope is local / synthetic / loopback by construction; the three PUBLIC
+# variants (os-probe / password-spray / smb-scan) are DOUBLE-gated by this
+# consent gate PLUS the platform PUBLIC HACKING MODE (scope gate) — a public
+# target with public mode OFF raises ScopeViolation -> 403 before any byte.
+#   GET  /windowjumper/disclaimer  -> exact text + version + phrase + wait
+#   POST /windowjumper/arm         -> attest the phrase -> one-shot token
+#   POST /windowjumper/run         -> needs the token AND the cooldown to
+#                                   have elapsed; token is then consumed.
+# A forged/replayed request that skips the attestation or the wait is 403.
+# ---------------------------------------------------------------------------
+_wj = _importlib.import_module("app.modules.windowjumper")
+wj_router = APIRouter(prefix="/api/windowjumper", tags=["windowjumper"])
+
+
+class WjArmBody(BaseModel):
+    phrase: str = Field(min_length=2, max_length=200)
+    disclaimer_version: int = Field(default=1, ge=1)
+
+
+class WjRunBody(BaseModel):
+    capability: str = Field(min_length=2, max_length=40)
+    token: str = Field(min_length=8, max_length=64)
+    # generic knobs — forwarded only when each runner accepts them
+    target: str | None = Field(default=None, min_length=2, max_length=300)
+    target_file: str | None = Field(default=None, min_length=2, max_length=500)
+    share: str | None = Field(default=None, min_length=1, max_length=64)
+    note: str | None = Field(default=None, max_length=4000)
+    ext: str | None = Field(default=None, min_length=1, max_length=16)
+    port: int | None = Field(default=None, ge=1, le=65535)
+    n_files: int | None = Field(default=None, ge=1, le=64)
+    n_binaries: int | None = Field(default=None, ge=1, le=8)
+    n_tickets: int | None = Field(default=None, ge=1, le=32)
+    n_keys: int | None = Field(default=None, ge=1, le=64)
+    n_events: int | None = Field(default=None, ge=1, le=128)
+    n_sectors: int | None = Field(default=None, ge=1, le=16)
+    sector_size: int | None = Field(default=None, ge=512, le=131072)
+    attempts: int | None = Field(default=None, ge=1, le=16)
+    limit: int | None = Field(default=None, ge=1, le=16)
+    restore: bool | None = None
+    usernames: list[str] | None = Field(default=None, min_length=1, max_length=64)
+    passwords: list[str] | None = Field(default=None, min_length=1, max_length=64)
+
+
+@wj_router.get("/disclaimer")
+async def wj_disclaimer():
+    """Exact consent text + version + attestation phrase + cooldown (step 1)."""
+    return _wj.wj_disclaimer()
+
+
+@wj_router.get("/capabilities")
+async def wj_capabilities():
+    """Menu of destructive/attack capabilities (local + public) and scopes."""
+    return {"capabilities": _wj.list_capabilities(),
+            "readiness": _wj.readiness()}
+
+
+@wj_router.post("/arm")
+async def wj_arm(body: WjArmBody):
+    """Arm the destructive module after attestation (server-side gate)."""
+    res = _wj.wj_arm(body.phrase, body.disclaimer_version)
+    if not res.get("ok"):
+        raise HTTPException(400, res.get("error", "arming failed"))
+    return res
+
+
+@wj_router.post("/run")
+async def wj_run(body: WjRunBody):
+    """Execute one destructive capability under the server-side consent gate.
+
+    Requires the valid one-shot arm token AND that the cooldown has elapsed
+    (a real countdown); the token is then consumed. The three PUBLIC variants
+    additionally require the platform PUBLIC HACKING MODE (scope gate); a
+    public target with public mode OFF raises ScopeViolation -> 403 before
+    any network I/O.
+    """
+    kw = {k: getattr(body, k) for k in
+          ("target", "target_file", "share", "note", "ext", "port",
+           "n_files", "n_binaries", "n_tickets", "n_keys", "n_events",
+           "n_sectors", "sector_size", "attempts", "limit", "restore",
+           "usernames", "passwords")
+          if getattr(body, k) is not None}
+    try:
+        # SERVER-SIDE consent gate: verify the one-shot arm token, enforce the
+        # cooldown, and consume the token (cannot be replayed). Without a valid
+        # token the run is rejected before any capability code runs.
+        _wj.wj_gate_enforce(body.token)
+        return await _wj.run_async(body.capability.lower(), **kw)
+    except PermissionError as exc:
+        raise HTTPException(403, str(exc))
+    except ScopeViolation as exc:
+        raise HTTPException(403, str(exc))
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@wj_router.get("/runs")
+async def wj_runs(limit: int = 25):
+    """List recorded destructive/attack runs (all windowjumper kinds)."""
+    from sqlalchemy import select
+    kinds = tuple("wj_" + c["key"] for c in _wj.list_capabilities())
+    async with SessionLocal() as s:
+        res = await s.execute(
+            select(ScanResult).where(ScanResult.kind.in_(kinds))
+            .order_by(ScanResult.id.desc()).limit(limit))
+        return {"runs": [r.to_dict() for r in res.scalars().all()]}
+
+
+app.include_router(wj_router)
+
+
+# ---------------------------------------------------------------------------
 # Exploit research
 # ---------------------------------------------------------------------------
 ex_router = APIRouter(prefix="/api/exploit", tags=["exploit"])
