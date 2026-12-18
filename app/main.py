@@ -32,7 +32,7 @@ from app.routers import tasks as tasks_router
 from app.services.scope import check_scope, ScopeViolation
 from app.modules import (
     adversary, exploit, forensics, linuxsec, malware, malware_lab,
-    network, packets, password, vuln, websec, windows,
+    network, packets, password, traceless, vuln, websec, windows,
 )
 from app import vm
 
@@ -124,7 +124,7 @@ app.add_middleware(
 # Register all security-module handlers with the task engine
 # ---------------------------------------------------------------------------
 for _mod in (network, vuln, websec, windows, linuxsec, malware,
-             malware_lab, exploit, password, forensics, adversary):
+             malware_lab, exploit, password, forensics, adversary, traceless):
     engine.register_handler(_mod.MODULE, _mod._handler)
 
 
@@ -146,6 +146,87 @@ engine.register_handler("vm", _vm_handler)
 app.include_router(ai_router.router)
 app.include_router(system_router.router)
 app.include_router(tasks_router.router)
+
+# ---------------------------------------------------------------------------
+# Traceless operations (identity concealment, traffic obfuscation, etc.)
+# ---------------------------------------------------------------------------
+traceless_router = APIRouter(prefix="/api/traceless", tags=["traceless"])
+
+
+@traceless_router.get("/readiness")
+async def traceless_readiness():
+    """Check traceless module readiness."""
+    return traceless.readiness()
+
+
+@traceless_router.get("/capabilities")
+async def traceless_capabilities():
+    """List available traceless capabilities."""
+    return {"capabilities": traceless.list_capabilities(), "safety": traceless.SAFETY}
+
+
+class TracelessRunBody(BaseModel):
+    kind: str = Field(default="vpn_chain", min_length=2, max_length=30)
+    # VPN chain parameters
+    hops: int | None = Field(default=None, ge=1, le=10)
+    payload_size: int | None = Field(default=None, ge=64, le=65536)
+    # Proxy chain parameters
+    target_url: str | None = Field(default=None, max_length=500)
+    proxy_count: int | None = Field(default=None, ge=1, le=10)
+    user_agent: str | None = Field(default=None, max_length=500)
+    # Traffic shaping parameters
+    packet_count: int | None = Field(default=None, ge=1, le=1000)
+    avg_packet_size: int | None = Field(default=None, ge=64, le=65536)
+    bandwidth_limit_kbps: int | None = Field(default=None, ge=1, le=1000000)
+    latency_ms: int | None = Field(default=None, ge=0, le=10000)
+    # Identity obfuscation parameters
+    base_identity: dict | None = Field(default=None)
+    obfuscation_level: str | None = Field(default=None, max_length=20)
+    # Fingerprint parameters
+    count: int | None = Field(default=None, ge=1, le=100)
+    template: str | None = Field(default=None, max_length=30)
+    # Path diversion parameters
+    target: str | None = Field(default=None, max_length=500)
+    diversion_points: int | None = Field(default=None, ge=1, le=10)
+    jitter_ms: int | None = Field(default=None, ge=0, le=1000)
+    # Connection churn parameters
+    connections: int | None = Field(default=None, ge=1, le=1000)
+    duration_seconds: float | None = Field(default=None, ge=0.1, le=3600)
+    churn_rate: float | None = Field(default=None, ge=0.0, le=1.0)
+    # Circuit relay parameters
+    relay_count: int | None = Field(default=None, ge=1, le=10)
+
+
+@traceless_router.post("/run")
+async def traceless_run(body: TracelessRunBody):
+    """Run a traceless capability."""
+    kwargs = {k: getattr(body, k) for k in
+              ("hops", "payload_size", "target_url", "proxy_count", 
+               "user_agent", "packet_count", "avg_packet_size",
+               "bandwidth_limit_kbps", "latency_ms", "base_identity",
+               "obfuscation_level", "count", "template", "target",
+               "diversion_points", "jitter_ms", "connections",
+               "duration_seconds", "churn_rate", "relay_count")
+              if getattr(body, k) is not None}
+    
+    try:
+        return await traceless.run_async(body.kind.lower(), **kwargs)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@traceless_router.get("/runs")
+async def traceless_runs(limit: int = 25):
+    """List recorded traceless simulation runs (all kinds)."""
+    from sqlalchemy import select
+    async with SessionLocal() as s:
+        res = await s.execute(
+            select(ScanResult).where(ScanResult.kind.like("traceless_%"))
+            .order_by(ScanResult.id.desc()).limit(limit))
+        return {"runs": [r.to_dict() for r in res.scalars().all()]}
+
+
+app.include_router(traceless_router)
 
 
 # ---------------------------------------------------------------------------

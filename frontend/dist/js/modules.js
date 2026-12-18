@@ -1667,9 +1667,210 @@ async function viewMaliciousCode(el) {
 registerView("maliciouscode", viewMaliciousCode);
 
 // ===========================================================================
+// TRACELESS OPERATIONS — Identity Hiding and Traffic Obfuscation
+// ===========================================================================
+async function viewTraceless(el) {
+  head(el, "Traceless Operations");
+
+  el.append(h("div", { class: "note" }, [
+    h("strong", {}, "Safety Model:"),
+    " Every capability is a deterministic, offline simulation on synthetic",
+    " data only. No packet is transmitted and no host state is modified.",
+  ]));
+
+  const capsPanel = h("div", { class: "panel" });
+  el.append(capsPanel);
+  capsPanel.append(h("h2", {}, "Capabilities"));
+  const capList = (await get("/traceless/capabilities")).capabilities;
+  capsPanel.append(h("div", { class: "grid grid-2" },
+    capList.map(c => h("div", { class: "card" }, [
+      h("div", { class: "stat-label" }, c.name),
+      h("div", { style: "margin-top:6px; font-size:12px; opacity:.7" }, c.summary),
+    ]))
+  ));
+
+  const ctrlPanel = h("div", { class: "panel" });
+  el.append(ctrlPanel);
+  ctrlPanel.append(h("h2", {}, "Control"));
+
+  const capSelect = h("select", { id: "tl-capability" }, [
+    h("option", { value: "" }, "— select capability —"),
+    ...capList.map(c => h("option", { value: c.key }, c.name)),
+  ]);
+
+  const params = h("div", { style: "margin-top:12px" });
+  ctrlPanel.append(
+    h("label", {}, "Capability"),
+    capSelect,
+    params,
+    h("div", { style: "margin-top:12px" }, [
+      h("button", { class: "btn btn-primary", onclick: runCapability }, "Run"),
+    ]),
+  );
+
+  const outPanel = h("div", { class: "panel" });
+  el.append(outPanel);
+  outPanel.append(h("h2", {}, "Output"));
+  const outputBox = h("div", { id: "tl-output" });
+  outPanel.append(outputBox);
+
+  const histPanel = h("div", { class: "panel" });
+  el.append(histPanel);
+  histPanel.append(h("h2", {}, "Run History"));
+  const histBox = h("div", { id: "tl-history" });
+  histPanel.append(histBox);
+
+  function num(id, fallback) {
+    const v = parseInt(document.getElementById(id).value, 10);
+    return Number.isFinite(v) ? v : fallback;
+  }
+
+  function updateParams() {
+    const cap = capSelect.value;
+    params.innerHTML = "";
+    if (cap === "vpn_chain") {
+      params.append(
+        h("label", {}, "Hops"),
+        h("input", { id: "tl-hops", type: "number", value: "3", min: "1", max: "8" }),
+        h("label", {}, "Payload Size (bytes)"),
+        h("input", { id: "tl-payload-size", type: "number", value: "1024", min: "64", max: "65536" }),
+      );
+    } else if (cap === "proxy_chain") {
+      params.append(
+        h("label", {}, "Proxy Count"),
+        h("input", { id: "tl-proxy-count", type: "number", value: "3", min: "1", max: "10" }),
+        h("label", {}, "Target URL (recorded only, never contacted)"),
+        h("input", { id: "tl-target-url", type: "text", value: "https://example.com" }),
+      );
+    } else if (cap === "traffic_shaping") {
+      params.append(
+        h("label", {}, "Packets"),
+        h("input", { id: "tl-packet-count", type: "number", value: "20", min: "1", max: "1000" }),
+        h("label", {}, "Bandwidth Limit (kbps)"),
+        h("input", { id: "tl-bandwidth", type: "number", value: "512", min: "64", max: "10000" }),
+        h("label", {}, "Latency (ms)"),
+        h("input", { id: "tl-latency", type: "number", value: "100", min: "10", max: "5000" }),
+      );
+    } else if (cap === "identity_obfuscation") {
+      params.append(
+        h("label", {}, "Obfuscation Level"),
+        h("select", { id: "tl-obf-level" }, [
+          h("option", { value: "low" }, "low"),
+          h("option", { value: "medium", selected: true }, "medium"),
+          h("option", { value: "high" }, "high"),
+        ]),
+      );
+    } else if (cap === "fingerprint") {
+      params.append(
+        h("label", {}, "Fingerprints"),
+        h("input", { id: "tl-fp-count", type: "number", value: "5", min: "1", max: "100" }),
+      );
+    } else if (cap === "path_diversion") {
+      params.append(
+        h("label", {}, "Target URL (recorded only, never contacted)"),
+        h("input", { id: "tl-target", type: "text", value: "https://example.com" }),
+        h("label", {}, "Diversion Points"),
+        h("input", { id: "tl-div-points", type: "number", value: "3", min: "1", max: "10" }),
+      );
+    } else if (cap === "connection_churn") {
+      params.append(
+        h("label", {}, "Max Connections"),
+        h("input", { id: "tl-conn-count", type: "number", value: "10", min: "1", max: "1000" }),
+        h("label", {}, "Window (seconds)"),
+        h("input", { id: "tl-conn-duration", type: "number", value: "5", min: "0.1", max: "3600" }),
+        h("label", {}, "Churn Rate (0–1)"),
+        h("input", { id: "tl-churn-rate", type: "number", value: "0.3", min: "0", max: "1", step: "0.05" }),
+      );
+    } else if (cap === "circuit_relay") {
+      params.append(
+        h("label", {}, "Target URL (recorded only, never contacted)"),
+        h("input", { id: "tl-circuit-target", type: "text", value: "https://example.com" }),
+        h("label", {}, "Relays"),
+        h("input", { id: "tl-relay-count", type: "number", value: "3", min: "1", max: "6" }),
+      );
+    }
+  }
+
+  capSelect.addEventListener("change", updateParams);
+  updateParams();
+
+  async function runCapability() {
+    const cap = capSelect.value;
+    if (!cap) { toast("Select a capability", "err"); return; }
+    const output = document.getElementById("tl-output");
+    output.innerHTML = "";
+    output.append(h("div", { class: "empty" }, "Running..."));
+    try {
+      const body = { kind: cap };
+      if (cap === "vpn_chain") {
+        body.hops = num("tl-hops", 3);
+        body.payload_size = num("tl-payload-size", 1024);
+      } else if (cap === "proxy_chain") {
+        body.proxy_count = num("tl-proxy-count", 3);
+        body.target_url = document.getElementById("tl-target-url").value || "https://example.com";
+      } else if (cap === "traffic_shaping") {
+        body.packet_count = num("tl-packet-count", 20);
+        body.bandwidth_limit_kbps = num("tl-bandwidth", 512);
+        body.latency_ms = num("tl-latency", 100);
+      } else if (cap === "identity_obfuscation") {
+        body.obfuscation_level = document.getElementById("tl-obf-level").value;
+        body.base_identity = { user_agent: "Mozilla/5.0", ip_address: "192.168.1.100" };
+      } else if (cap === "fingerprint") {
+        body.count = num("tl-fp-count", 5);
+      } else if (cap === "path_diversion") {
+        body.target = document.getElementById("tl-target").value || "https://example.com";
+        body.diversion_points = num("tl-div-points", 3);
+      } else if (cap === "connection_churn") {
+        body.connections = num("tl-conn-count", 10);
+        body.duration_seconds = parseFloat(document.getElementById("tl-conn-duration").value) || 5;
+        body.churn_rate = parseFloat(document.getElementById("tl-churn-rate").value) || 0.3;
+      } else if (cap === "circuit_relay") {
+        body.target = document.getElementById("tl-circuit-target").value || "https://example.com";
+        body.relay_count = num("tl-relay-count", 3);
+      }
+      const r = await post("/traceless/run", body);
+      output.innerHTML = "";
+      output.append(pre(r));
+      refreshHistory();
+      toast("Traceless simulation completed", "ok");
+    } catch (e) {
+      output.innerHTML = "";
+      output.append(h("div", { class: "empty" }, "Error: " + (e.message || e)));
+    }
+  }
+
+  async function refreshHistory() {
+    histBox.innerHTML = "";
+    try {
+      const { runs } = await get("/traceless/runs?limit=15");
+      if (!runs || !runs.length) {
+        histBox.append(h("div", { class: "empty" }, "No runs yet"));
+        return;
+      }
+      const rows = runs.map(r => {
+        const d = r.data || {};
+        return [
+          h("td", { class: "mono" }, r.id),
+          h("td", { class: "mono" }, (r.started_at || "").slice(5, 19)),
+          h("td", { class: "mono" }, (d.capability || "").replace("traceless_", "") || r.kind),
+          h("td", {}, statusBadge(r.status)),
+        ];
+      });
+      histBox.append(table(["ID", "Started", "Capability", "Status"], rows));
+    } catch (e) {
+      histBox.append(h("div", { class: "empty" }, "Error: " + (e.message || e)));
+    }
+  }
+
+  refreshHistory();
+}
+
+// ===========================================================================
+// ===========================================================================
 // register core views
 // ===========================================================================
 registerView("ai", viewAI);
 registerView("tasks", viewTasks);
 registerView("network", viewNetwork);
 registerView("vuln", viewVuln);
+registerView("traceless", viewTraceless);

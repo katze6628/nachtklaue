@@ -84,6 +84,10 @@ whole data store (tests use a temp dir).
 | `/api/packets` | capture (tshark/tcpdump, tool- + scope-gated), capture listing, offline pcap analysis (pure-Python: protocol stack, conversations, top talkers) |
 | `/api/vm` | profiles, readiness, registry (libvirt-gated create) |
 | `/api/reports` | text/JSON report generation from tasks/scans |
+| `/api/malware-lab` | confined synthetic malware behaviours + `/real-world/*` (server-side consent gate, project-confined, offline/loopback) |
+| `/api/malicious-code` | OFFENSIVE module (own risk) — 31 caps; local/loopback run anywhere, PUBLIC-MODE caps scope-gated (`403` before I/O while off) + module consent gate |
+| `/api/windowjumper` | Windows-specific DESTRUCTIVE module (own risk) — 15 caps; local/loopback run anywhere, PUBLIC-MODE caps scope-gated + module consent gate |
+| `/api/traceless` | identity-hiding & traffic-obfuscation — 8 fully-offline, deterministic simulations on synthetic data (no I/O leaves the process → no consent/scope gate) |
 
 WebSocket: `ws://127.0.0.1:8080/ws` — events `hardware`, `task`, `ai`.
 
@@ -91,13 +95,14 @@ WebSocket: `ws://127.0.0.1:8080/ws` — events `hardware`, `task`, `ai`.
 
 - `index.html` + `css/app.css` (dark industrial theme, cyber-cat branding)
 - `js/api.js` — fetch wrappers, WebSocket client, view registry (`registerView`)
-- `js/app.js` — nav (20 items), routing, topbar engine controls,
+- `js/app.js` — nav (24 items), routing, topbar engine controls,
   Overview + System Monitor views, hardware live-tail
-- `js/modules.js` — all remaining 18 views (security modules, AI center,
+- `js/modules.js` — all remaining 22 views (security modules, AI center,
   tasks, VMs, tools, reports, settings)
 
-**All 20 nav entries are registered** (verified 2026-12-17; the Overview and
-System Monitor registration was a bug found and fixed on this date).
+**All 24 nav entries are registered** (verified 2026-12-18; the count grew
+with Malware Lab REAL-WORLD, Malicious Code OFFENSIVE, WINDOWJUMPER and
+Traceless Operations).
 
 ## 6. Security module capability matrix (as-built)
 

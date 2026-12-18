@@ -106,6 +106,13 @@ ENDPOINTS = [
     # Public hacking mode (risky option) — status is read-only; arm/activate
     # are consent-gated and deliberately NOT in the sweep.
     ("GET", "/api/system/public-mode/status", None, "public-mode status (off by default)", False),
+    # Traceless (identity/traffic stealth) — read-only metadata only. /run is
+    # deliberately NOT in the sweep (it executes a simulation, like the other
+    # modules' /run). Traceless is fully offline (no consent gate), so it has
+    # a /readiness probe instead of a /disclaimer.
+    ("GET", "/api/traceless/readiness", None, "traceless readiness", False),
+    ("GET", "/api/traceless/capabilities", None, "traceless capability menu", False),
+    ("GET", "/api/traceless/runs", None, "traceless run history", False),
 ]
 
 client = TestClient(app)

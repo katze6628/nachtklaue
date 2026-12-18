@@ -19,8 +19,8 @@ Honest status (details in [`DEVELOPMENT_STATUS.md`](DEVELOPMENT_STATUS.md)):
 
 | Area | Status |
 |---|---|
-| Backend (FastAPI, 18 API prefixes), SQLite persistence, task engine | ✅ working, 135 automated tests + 44/44 endpoint sweep |
-| Frontend dashboard (23 views, vanilla ES modules, no build step) | ✅ working |
+| Backend (FastAPI, 20 API prefixes), SQLite persistence, task engine | ✅ working, 184 automated tests + 47/47 endpoint sweep |
+| Frontend dashboard (24 views, vanilla ES modules, no build step) | ✅ working |
 | Ollama integration (model auto-detect, streaming, 6 agent roles) | ✅ working |
 | Hardware monitoring (CPU/RAM/swap/disk + AMD GPU via rocm-smi **or** pure sysfs fallback) | ✅ working, live-verified |
 | Linux security audit (sshd, SUID/SGID, kernel, accounts, **package-vulnerability audit** with CVE enrichment) | ✅ working, read-only, no root |
@@ -28,6 +28,7 @@ Honest status (details in [`DEVELOPMENT_STATUS.md`](DEVELOPMENT_STATUS.md)):
 | Network recon, web security, forensics timelines, adversary emulation (ATT&CK) | ✅ frameworks working; external tools tool-gated |
 | Virtualization management (KVM/QEMU profiles, isolation, RAM guards) | ✅ implemented; starting VMs needs host-admin steps (below) |
 | Malicious Code — OFFENSIVE (own-risk) | ✅ 31 genuinely functional capabilities (24 original + 7 post-exploit / network-offensive), scope-gated: public ones `403` until PUBLIC mode is on, and they send no packet until then |
+| Traceless Operations — Identity Hiding & Traffic Obfuscation (defensive / educational) | ✅ 8 fully functional, deterministic, **fully offline** simulations on synthetic data (VPN chain, proxy chain, traffic shaping, identity obfuscation, browser fingerprinting, path diversion, connection churn, Tor-style circuit relay); no packet is transmitted and no host state is modified |
 
 Tool-gated capabilities (nmap, hashcat, Ghidra, YARA, TSK, Impacket, …)
 report `installed: false` in the Tool Manager until you install them —
@@ -79,8 +80,8 @@ Ollama via `host-gateway`. The native install above is the primary path.
 ## Verify
 
 ```bash
-venv/bin/python -m pytest tests/ -q          # 135 tests
-venv/bin/python scripts/verify_sweep.py      # exercises all 44 endpoints
+venv/bin/python -m pytest tests/ -q          # 184 tests
+venv/bin/python scripts/verify_sweep.py      # exercises all 47 endpoints
 ```
 
 Exit code 0 on both means the platform is healthy.
@@ -123,6 +124,11 @@ Exit code 0 on both means the platform is healthy.
   SSH brute-force) are rejected with `403 ScopeViolation` **before any
   network I/O** until public mode is on — so "test only locally, never on
   public institutions" is the enforced default.
+- **Traceless Operations is fully offline and ungated by design.** All 8
+  capabilities are deterministic simulations on synthetic data: no packet
+  leaves the process, no host state is modified, and no external target is
+  ever contacted. Because nothing network-affecting happens, it deliberately
+  has no consent gate and no scope gate — there is nothing to gate.
 
 ## Enabling VMs (host-admin, one-time, needs sudo)
 

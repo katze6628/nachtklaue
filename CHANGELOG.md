@@ -8,6 +8,41 @@
 ## [Unreleased / session] — 2026-12-18
 
 ### Added
+- **Traceless Operations — Identity Hiding & Traffic Obfuscation module (N)
+  (defensive / educational, fully offline).** New module
+  `app/modules/traceless.py` + `/api/traceless/{readiness,capabilities,run,runs}`
+  routes + a dedicated frontend page (`modules.js` `viewTraceless`, nav id
+  `traceless`, "👤 Traceless Operations"). **8 fully functional, deterministic,
+  offline simulations on synthetic data only** — no packet is transmitted, no
+  host state is modified, and no third-party system is touched:
+    * **VPN chain** — multi-hop simulation with per-hop latency, jitter, and
+      AES-256-GCM header wrap; reports total latency and payload growth.
+    * **Proxy chain** — per-proxy auth (Basic) and `X-Forwarded-For` /
+      `X-Proxy-N` header accumulation across the chain.
+    * **Traffic shaping** — per-packet bandwidth + latency constraint, queue
+      delay, and effective-throughput accounting.
+    * **Identity obfuscation** — user-agent / cookie / identity transforms at
+      `low` / `medium` / `high` levels.
+    * **Browser-fingerprint generation** — N distinct synthetic fingerprints.
+    * **Network-path diversion** — multi-point path with jitter.
+    * **Connection churn / pattern obfuscation** — connection lifecycle with a
+      configurable churn rate.
+    * **Circuit relay** — multi-relay circuit with per-hop metadata.
+  Because nothing leaves the process, this module has **no consent gate and no
+  scope gate** (unlike L/M). Every result carries the standard safety envelope
+  (`local_only` / `offline_only` / `no_third_party` / `synthetic_data_only`),
+  is persisted to `scan_results`, and `_record` now tags each row with a
+  self-describing `capability` so the run history labels it.
+  **Frontend:** `viewTraceless` lists all 8 capabilities (fetched from
+  `/api/traceless/capabilities`), renders per-capability inputs, and a live run
+  history (reads `data.capability`).
+  **Tests:** `tests/test_traceless.py` (15) — module readiness, all 8
+  capabilities directly, the sync `run()` wrapper now actually executing via
+  its own event loop (previously a no-op test), safety invariants, a realistic
+  multi-step scenario, and a full HTTP end-to-end test that drives all 8
+  capabilities over `/api/traceless/run` and verifies persistence + the
+  `capability` tag, plus the unknown-kind `400`. Full suite is now **184
+  passing** (was 169).
 - **WINDOWJUMPER — Windows-specific DESTRUCTIVE module (own risk, hard-bound
   to the scope gate).** New module `app/modules/windowjumper.py` +
   `/api/windowjumper/{disclaimer,capabilities,arm,run}` routes + a dedicated
@@ -59,8 +94,8 @@
   Committed + pushed: `17893cd`.
 
 ### Verified (live, 2026-12-18)
-- **Test suite: 169 passed** (`pytest tests/ -q`), including the 25 new
-  WINDOWJUMPER tests. No regression.
+- **Test suite: 184 passed** (`pytest tests/ -q`), including the 25 new
+  WINDOWJUMPER tests and the 15 new Traceless Operations tests. No regression.
 
 ## [Unreleased / session] — 2026-12-17
 
