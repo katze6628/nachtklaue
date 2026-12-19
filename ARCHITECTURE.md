@@ -91,6 +91,7 @@ whole data store (tests use a temp dir).
 | `/api/google-dorks` | passive-OSINT module (own risk) — 4 caps: 3 local/analytical (dork library, dork generator, exposure model) on operator text only; `gd_public_exposure` (real bounded read-only search) double-gated by PUBLIC-mode setting + `check_scope` on the domain → `403` before I/O while off |
 | `/api/combo-checker` | lab-only credential-list analysis — 3 caps (`cc_analyze` real hash/entropy/policy + offline registry validation, `cc_registry` hash-only lab registry, `cc_wordlist_mine`), no network I/O → no consent/scope gate |
 | `/api/webcam` | public-webcam OSINT module (own risk) — 4 caps: 3 local/analytical (pattern library, discovery-query generator, exposure model); `wc_public_discovery` (real bounded read-only search, keyword-targeted) gated by the PUBLIC-mode setting → `403` before I/O while off |
+| `/api/database-scanner` | OFFENSIVE database module (own risk, double-gated) — 12 caps: 11 LOCAL runners against **real in-process DB protocol services on loopback** (real MySQL 4.1 handshake + real wrong-password ERR 1045, real PostgreSQL startup/SSLRequest, real TDS prelogin/LOGIN7→LOGINACK, real Mongo OP_MSG/BSON both ways, real Redis RESP, real SQLite forensics + controlled-corruption delta, real dump-file credential audit) + a **real SQLi lab on a real SQLite engine** (union/auth-bypass/blind/stacked) + automated local chain; 1 PUBLIC-MODE cap (`ds_public_db_exposure`) scope-gated → `403` before any byte leaves the process while off; **every** cap behind a server-side consent gate (attest phrase → one-shot token → 30 s cooldown) |
 
 WebSocket: `ws://127.0.0.1:8080/ws` — events `hardware`, `task`, `ai`.
 
@@ -98,14 +99,15 @@ WebSocket: `ws://127.0.0.1:8080/ws` — events `hardware`, `task`, `ai`.
 
 - `index.html` + `css/app.css` (dark industrial theme, cyber-cat branding)
 - `js/api.js` — fetch wrappers, WebSocket client, view registry (`registerView`)
-- `js/app.js` — nav (27 items), routing, topbar engine controls,
+- `js/app.js` — nav (28 items), routing, topbar engine controls,
   Overview + System Monitor views, hardware live-tail
-- `js/modules.js` — all remaining 25 views (security modules, AI center,
+- `js/modules.js` — all remaining 26 views (security modules, AI center,
   tasks, VMs, tools, reports, settings)
 
-**All 27 nav entries are registered** (verified 2026-12-18; the count grew
+**All 28 nav entries are registered** (verified 2026-12-19; the count grew
 with Malware Lab REAL-WORLD, Malicious Code OFFENSIVE, WINDOWJUMPER, Traceless
-Operations, Google Dorks Abuse, Combo List Checker and Webcam Finder).
+Operations, Google Dorks Abuse, Combo List Checker, Webcam Finder and Database
+Scanner).
 
 ## 6. Security module capability matrix (as-built)
 

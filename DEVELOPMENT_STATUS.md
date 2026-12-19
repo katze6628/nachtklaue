@@ -4,7 +4,7 @@
 > `TASK_QUEUE.md` (what to do next) and run `venv/bin/python -m pytest tests/ -q`
 > to confirm the last commit still passes before continuing.
 >
-> Last updated: 2026-12-18 (by NACHTKLAUE agent)
+> Last updated: 2026-12-19 (by NACHTKLAUE agent)
 
 ## 1. Current implementation state (verified)
 
@@ -12,15 +12,15 @@
 |---|---|---|
 | Python 3.13 venv + deps (FastAPI, SQLAlchemy, httpx, pycryptodome, pytest) | ✅ works | `venv/bin/python -c "import fastapi"` |
 | SQLite database (`data/nachtklaue.db`) with 6 tables: `tasks`, `scan_results`, `vulnerabilities`, `virtual_machines`, `security_tools`, `ai_messages` | ✅ works | `test_db_roundtrip` |
-| FastAPI backend, 23 API prefixes (see ARCHITECTURE.md §4) | ✅ runs | server on `127.0.0.1:8080`, `/api/system/health` returns 200 |
+| FastAPI backend, 24 API prefixes (see ARCHITECTURE.md §4) | ✅ runs | server on `127.0.0.1:8080`, `/api/system/health` returns 200 |
 | Task engine: priority queue, 5 s tick, checkpoints, crash recovery, retry cap, stall detection, control state machine (running/paused/stopped/emergency) | ✅ real | `test_engine_recovery`, code in `app/agent/engine.py` |
 | 6 agent roles (orchestrator, research, developer, test, security, documentation) as role-prompted calls over **one** sequential Ollama model | ✅ real (documented honestly — not concurrent inference) | `app/agent/roles.py` |
 | Ollama integration: model auto-detect (no hardcoded model), streaming chat, per-role history, usage | ✅ real | `app/services/ollama.py` |
 | Hardware monitoring: CPU/RAM/swap/disk from /proc; AMD GPU via `rocm-smi` + sysfs VRAM (verified working on this host) | ✅ real | `app/services/host.py`, `/api/system/hardware` |
 | Scope enforcement: lab CIDR allowlist gate on all network tasks; **public mode** (risky option) lifts the gate to public targets only after a consented, server-side-enforced arm→1-min-wait→activate | ✅ enforced + tested | `test_scope_gate`, `tests/test_public_mode.py` |
 | Virtualization (Phase 3): `app/vm.py` + `/api/vm/*` — capability probe (KVM/QEMU/libvirt/docker), 4 lab profiles with isolation, RAM guards, max-2-concurrent, start/stop, journal | ✅ implemented. Verified 2026-12-17: QEMU 10.0.13 installed, CPU `svm` present, host kernel KVM modules loaded (`kvm`, `kvm_amd`). **Not present:** libvirt, Docker, `/dev/kvm` device visible in this sandbox — probe reports all of this honestly and `start()` refuses TCG fallback until `/dev/kvm` is accessible. ISOs still needed in `data/vms/`. | `vm.status()` run 2026-12-17 |
-| React-less frontend (vanilla ES modules, no build step) with all 27 nav views registered (incl. Malware Lab REAL-WORLD, Malicious Code OFFENSIVE, WINDOWJUMPER, Traceless Operations + Google Dorks Abuse, Combo List Checker, Webcam Finder) | ✅ all 27 views wired | `js/app.js` + `js/modules.js` |
-| Automated tests | ✅ **223 passed** | `pytest tests/ -q` (2026-12-18) |
+| React-less frontend (vanilla ES modules, no build step) with all 28 nav views registered (incl. Malware Lab REAL-WORLD, Malicious Code OFFENSIVE, WINDOWJUMPER, Database Scanner OFFENSIVE, Traceless Operations + Google Dorks Abuse, Combo List Checker, Webcam Finder) | ✅ all 28 views wired | `js/app.js` + `js/modules.js` |
+| Automated tests | ✅ **242 passed** | `pytest tests/ -q` (2026-12-19) |
 
 ### Security modules — honest status
 
@@ -43,6 +43,7 @@
 | O. Google Dorks Abuse — passive OSINT (own-risk, scope-gated) | **4 genuinely functional capabilities, no placeholders/fakes.** 3 local/analytical runners (`gd_dork_library` curated categorised+risk-rated dork library, `gd_generate` ready-to-paste dork set for a target domain, `gd_exposure_model` deterministic simulation of which dorks surface an operator-declared site) operate on operator-supplied text only — no I/O. 1 PUBLIC-MODE capability (`gd_public_exposure`, a REAL bounded, read-only, capped search-engine query) is **double-gated** — the dispatcher requires PUBLIC HACKING MODE to be ON (`_cap_public_or_raise`) *and* the runner additionally passes the domain through `check_scope` (the platform scope gate); while off it is `403 ScopeViolation` **before any network I/O** (no module consent gate — the public-mode consent is the boundary). 12 dedicated tests (`tests/test_google_dorks.py`). | — (by design; passive OSINT) |
 | P. Combo List Checker — lab-only credential analysis | **3 genuinely functional lab-only capabilities, no network I/O at all (no scope gate, no consent gate — nothing is sent).** `cc_analyze` performs REAL offline per-combo analysis: real hash computation (MD5 / SHA-1 / SHA-256 / NTLM), real Shannon entropy + a real length/class/pattern/leet policy check, and REAL offline validation against the operator's project-confined lab credential registry (hash-only, `data/combo_checker/`) plus duplicate-password cluster reporting; `cc_registry` manages that hash-only lab registry (add/list/remove — never round-trips plaintext); `cc_wordlist_mine` mines a local wordlist for candidate combos offline. All operate on operator-supplied text/local files only. 14 dedicated tests (`tests/test_combo_checker.py`). | — (by design; offline text analysis) |
 | Q. Webcam Finder — public-webcam OSINT (own-risk, scope-gated) | **4 genuinely functional capabilities, no placeholders/fakes.** 3 local/analytical runners (`wc_library` curated categorised+exposure-rated webcam-discovery pattern library, `wc_generate` ready-to-paste discovery query set for a location/venue, `wc_exposure_model` deterministic simulation of which patterns surface operator-declared webcam pages) operate on operator-supplied text only — no I/O. 1 PUBLIC-MODE capability (`wc_public_discovery`, a REAL bounded, read-only, capped search-engine query for public webcams, keyword-targeted) is gated by the PUBLIC HACKING MODE **setting** check in the dispatcher (`_cap_public_or_raise`) — a keyword/location query has no IP or domain to run through `check_scope`, so the public-mode setting is the boundary; while off it is `403 ScopeViolation` **before any network I/O** (no module consent gate). 13 dedicated tests (`tests/test_webcam.py`). | — (by design; passive OSINT) |
+| R. Database Scanner — exposure / fingerprint / live-SQLi (own-risk, consent-gated) | **12 genuinely functional capabilities, no placeholders/fakes.** 11 LOCAL runners operate on real bytes / real engines, never the internet: `ds_port_survey` (real TCP connect against real in-process DB lab services + a refused-port control), `ds_mysql_probe` (real MySQL 4.1 handshake parse **and a real wrong-password auth exchange — ERR 1045 captured**, the native-password scramble recomputed both sides), `ds_postgres_probe` (real SSLRequest + StartupMessage + `server_version` from a real ParameterStatus), `ds_mssql_probe` (real TDS prelogin option-stream parse + real LOGIN7 → LOGINACK), `ds_mongo_probe` (real OP_MSG isMaster/buildInfo, BSON encoded+decoded both ways), `ds_redis_probe` (real RESP PING/INFO, `redis_version` parsed from a real reply), `ds_sqlite_forensics` (real .db header/schema/integrity_check + a **controlled bit-flip corruption** with an integrity delta + deleted-row residual recovered from raw page bytes), `ds_dumper_audit` (real regex/structure audit of a real .sql dump — passwords, AWS/Stripe/Slack keys, bcrypt — masked, risk-scored), `ds_leaked_credentials` (real credential/token extraction from a real synthetic dump, per-item classification), `ds_sqlite_sqli_lab` (real SQL injection against a **real SQLite engine on a real table**: union-based schema reveal, auth bypass, blind character-by-character extraction, stacked-query DDL), and `ds_automatic_chain` (end-to-end local chain, per-step report). 1 PUBLIC-MODE capability (`ds_public_db_exposure`, real open-internet TCP + first-byte probe) is scope-gated — while PUBLIC HACKING MODE is off it is `403 ScopeViolation` in the dispatcher **before any byte leaves the process**. Hard boundaries enforced in code: writes confined to `data/database_scanner/`, loopback-only lab services on 127.0.0.1, and a **server-side consent gate** (attest phrase → one-shot token → 30 s cooldown → one-shot run; forged/replayed = 403) that runs on every capability. 19 dedicated tests (`tests/test_database_scanner.py`). | — (by design; operator-authorised DB exposure testing) |
 
 ## 2. Known problems / open items
 
@@ -136,7 +137,7 @@
 
 ```bash
 cd /home/user/Documents/game3/nachtklaue
-venv/bin/python -m pytest tests/ -q          # 223 tests, must pass before continuing
+venv/bin/python -m pytest tests/ -q          # 242 tests, must pass before continuing
 
 # Foreground (development):
 venv/bin/python -m app.run        # or ./scripts/start.sh
@@ -248,6 +249,74 @@ scope gate 403 on out-of-scope targets).
   Public capabilities verified as `403 ScopeViolation` while PUBLIC mode is
   off (not executed against the internet by design). Frontend nav/views grew
   24 → **27**; suite now **223 passing** (was 184; +39).
+
+## Latest additions — 2026-12-19 (recovery note)
+
+1. **Module R — Database Scanner: exposure / fingerprinting / live SQLi
+   (OFFENSIVE)** (`app/modules/database_scanner.py` +
+   `/api/database-scanner/{disclaimer,capabilities,arm,run,runs}`, frontend
+   *Database Scanner · OFFENSIVE* view, nav id `databasescanner`): **12
+   genuinely functional capabilities, no placeholders, no fakes** — the module
+   treats databases as the target class they are in most real breaches
+   (exposed ports, weak credentials, version fingerprints, leaked dumps, live
+   SQLi). It runs **REAL, in-process database-protocol servers on loopback**
+   (MySQL 4.1 handshake, PostgreSQL startup/SSLRequest, TDS prelogin/LOGIN7,
+   Mongo OP_MSG, Redis RESP) and then runs **REAL protocol probes** against
+   them — every byte parsed is a real byte from a real implementation, and
+   every verdict is computed from that byte stream. 11 LOCAL runners:
+   `ds_port_survey` (real TCP connects + refused-port control),
+   `ds_mysql_probe` (real handshake parse + **a real wrong-password auth
+   exchange, ERR 1045 captured** — the native-password scramble is recomputed
+   with the genuine `sha1(p) xor sha1(sha1(sha1(p))^salt)` algorithm on both
+   sides), `ds_postgres_probe` (real SSLRequest + StartupMessage +
+   `server_version` from a real ParameterStatus packet), `ds_mssql_probe`
+   (real TDS prelogin option-stream parse + **real LOGIN7 → real LOGINACK**
+   using the genuine MS-TDS layouts), `ds_mongo_probe` (real OP_MSG
+   isMaster/buildInfo with a real BSON encoder **and** decoder, both ways),
+   `ds_redis_probe` (real RESP PING/INFO, `redis_version` from a real reply),
+   `ds_sqlite_forensics` (real .db header/schema/`integrity_check` surgery,
+   **a controlled bit-flip corruption with a measured integrity delta**, and
+   deleted-row residual recovery from raw page bytes), `ds_dumper_audit`
+   (real regex/structure audit of a real .sql dump — embedded passwords,
+   AWS/Stripe/Slack keys, bcrypt hashes — masked, risk-scored),
+   `ds_leaked_credentials` (real credential/token extraction from a real
+   synthetic dump with per-item classification), `ds_sqlite_sqli_lab` (real
+   SQL injection against a **real SQLite engine on a real table**:
+   union-based schema reveal, auth bypass, blind character-by-character
+   extraction, stacked-query DDL), and `ds_automatic_chain` (end-to-end local
+   survey → fingerprint → SQLi → dump-audit chain with a per-step report).
+   1 PUBLIC-MODE capability (`ds_public_db_exposure`, a real open-internet
+   TCP connect + service first-byte probe) is hard-bound to the scope gate —
+   while PUBLIC HACKING MODE is off it is `403 ScopeViolation` in the
+   dispatcher **before a single byte leaves the process**. Hard boundaries
+   enforced in code (not just stated): loopback-only lab services on
+   127.0.0.1 that the module itself starts, writes confined to
+   `data/database_scanner/` (path-escape raises), and a **server-side consent
+   gate** on every capability — attestation phrase → one-shot token → 30 s
+   cooldown → one-shot run, exactly the malicious-code / windowjumper
+   contract; a forged, stale or replayed token is `403`.
+2. **Verification 2026-12-19:** 19 new tests
+   (`tests/test_database_scanner.py`) — consent-gate contract (wrong
+   phrase/version, no arm, invalid token, before-cooldown, single-use token),
+   scope-boundary (`ds_public_db_exposure` is `403 ScopeViolation` while
+   PUBLIC mode is off — proven to be the public-mode gate, not a bad token;
+   public-mode-on lifts the gate, asserted on gate state only),
+   genuine-behaviour (real MySQL ERR 1045 captured from a real wrong-password
+   exchange, correct-password auth accepted; real PostgreSQL
+   `server_version` ParameterStatus; real TDS LOGINACK for `sa` + real
+   ERROR for a bad user; real Mongo buildInfo round-tripped through the real
+   BSON codec; real Redis `redis_version`; real SQLite corruption producing a
+   real integrity delta; real SQLi union/auth-bypass/blind/stacked results
+   from the real engine; real dump-file credential extraction), and two HTTP
+   end-to-end runs (a local capability and the automatic chain) proving the
+   consent gate unblocks real execution over the live endpoint.
+   `pytest tests/ -q` → **242 passed** (was 223; +19).
+   `scripts/verify_sweep.py` → **59/59 endpoints, 0 failures** (was 56; +3
+   database-scanner endpoints). Frontend nav/views grew 27 → **28**; API
+   prefixes 23 → **24**. All 11 local capabilities return 200 with real
+   output; the public capability returns `403` while PUBLIC mode is off (no
+   byte leaves the process by design). Committed `380a262` (module O/P/Q) and
+   this module; pushed to GitHub `katze6628/nachtklaue` `main`.
 
 ## Latest additions — 2026-12-18 (recovery note)
 

@@ -29,4 +29,6 @@ captures/*
 .idea/
 # frontend build artifacts (if a build is ever added)
 node_modules/
+# local toolchain / runtime caches (never committed)
+.tool/
 dlptest-custom-seed*.json

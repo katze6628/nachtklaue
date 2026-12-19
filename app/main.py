@@ -35,6 +35,7 @@ from app.modules import (
     malware, malware_lab, network, packets, password, traceless, vuln,
     websec, webcam, windows,
 )
+from app.modules import database_scanner
 from app import vm
 
 def _setup_logging() -> None:
@@ -1397,6 +1398,7 @@ async def pk_analyze(name: str):
 
 
 app.include_router(pk_router)
+app.include_router(database_scanner.create_router())
 
 
 # ---------------------------------------------------------------------------

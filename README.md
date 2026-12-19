@@ -19,8 +19,8 @@ Honest status (details in [`DEVELOPMENT_STATUS.md`](DEVELOPMENT_STATUS.md)):
 
 | Area | Status |
 |---|---|
-| Backend (FastAPI, 23 API prefixes), SQLite persistence, task engine | ✅ working, 223 automated tests |
-| Frontend dashboard (27 views, vanilla ES modules, no build step) | ✅ working |
+| Backend (FastAPI, 24 API prefixes), SQLite persistence, task engine | ✅ working, 242 automated tests |
+| Frontend dashboard (28 views, vanilla ES modules, no build step) | ✅ working |
 | Ollama integration (model auto-detect, streaming, 6 agent roles) | ✅ working |
 | Hardware monitoring (CPU/RAM/swap/disk + AMD GPU via rocm-smi **or** pure sysfs fallback) | ✅ working, live-verified |
 | Linux security audit (sshd, SUID/SGID, kernel, accounts, **package-vulnerability audit** with CVE enrichment) | ✅ working, read-only, no root |
@@ -32,6 +32,7 @@ Honest status (details in [`DEVELOPMENT_STATUS.md`](DEVELOPMENT_STATUS.md)):
 | Google Dorks Abuse — passive OSINT (own-risk, scope-gated) | ✅ 4 genuinely functional capabilities: 3 local/analytical (curated dork library, ready-to-paste dork generator for a target domain, exposure model) on operator-supplied text only; 1 PUBLIC-MODE passive search-engine query (`gd_public_exposure`) that is double-gated (PUBLIC-mode setting + `check_scope` on the domain) — `403 ScopeViolation` **before any network I/O** until PUBLIC mode is on |
 | Combo List Checker — lab-only credential analysis | ✅ 3 genuinely functional, **fully offline** capabilities (per-combo real hash computation MD5/SHA-1/SHA-256/NTLM + real Shannon entropy + real policy check + offline validation against a hash-only project registry, plus duplicate-password cluster reporting); no network I/O |
 | Webcam Finder — public-webcam OSINT (own-risk, scope-gated) | ✅ 4 genuinely functional capabilities: 3 local/analytical (curated pattern library, ready-to-paste discovery-query generator for a location/venue, exposure model) on operator-supplied text only; 1 PUBLIC-MODE passive search-engine query for public webcams (`wc_public_discovery`) gated by the PUBLIC-mode setting — `403 ScopeViolation` **before any network I/O** until PUBLIC mode is on |
+| Database Scanner — exposure / fingerprinting / live SQLi (OFFENSIVE, own-risk, consent-gated) | ✅ 12 genuinely functional capabilities: 11 LOCAL runners against **real in-process DB protocol services on loopback** (real MySQL 4.1 handshake + real wrong-password ERR 1045, real PostgreSQL startup/SSLRequest, real TDS prelogin/LOGIN7→LOGINACK, real Mongo OP_MSG/BSON, real Redis RESP, real SQLite forensics with a controlled corruption delta, real dump-file credential audit) + a **real SQLi lab on a real SQLite engine** (union / auth-bypass / blind / stacked-query) + an automated local chain; 1 PUBLIC-MODE capability (`ds_public_db_exposure`) that is scope-gated — `403 ScopeViolation` **before any byte leaves the process** until PUBLIC mode is on; every capability is additionally behind a server-side consent gate (attest phrase → one-shot token → 30 s cooldown) |
 
 Tool-gated capabilities (nmap, hashcat, Ghidra, YARA, TSK, Impacket, …)
 report `installed: false` in the Tool Manager until you install them —
@@ -83,8 +84,8 @@ Ollama via `host-gateway`. The native install above is the primary path.
 ## Verify
 
 ```bash
-venv/bin/python -m pytest tests/ -q          # 223 tests
-venv/bin/python scripts/verify_sweep.py      # exercises all 56 endpoints
+venv/bin/python -m pytest tests/ -q          # 242 tests
+venv/bin/python scripts/verify_sweep.py      # exercises all 59 endpoints
 ```
 
 Exit code 0 on both means the platform is healthy.
@@ -132,6 +133,16 @@ Exit code 0 on both means the platform is healthy.
   leaves the process, no host state is modified, and no external target is
   ever contacted. Because nothing network-affecting happens, it deliberately
   has no consent gate and no scope gate — there is nothing to gate.
+- **Database Scanner — OFFENSIVE is double-gated.** Its 12 capabilities run
+  under (1) a module consent gate (attest phrase → one-shot token → 30 s
+  cooldown → one-shot run; forged/replayed = `403`) and (2) the scope gate
+  above. The 11 local runners talk only to real in-process DB-protocol
+  services on 127.0.0.1 that the module itself starts, work on real files
+  inside the project directory, or use a local SQLite engine for the live
+  SQLi lab — none touch the internet. The one **public** capability
+  (`ds_public_db_exposure`) is rejected with `403 ScopeViolation` **before
+  any byte leaves the process** until public mode is on. Disk writes are
+  confined to `data/database_scanner/`.
 
 ## Enabling VMs (host-admin, one-time, needs sudo)
 

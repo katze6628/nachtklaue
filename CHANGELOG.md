@@ -3,7 +3,82 @@
 > Append-most-recent-first. Ties to git where committed; session work is
 > listed until committed.
 >
-> Last updated: 2026-12-18.
+> Last updated: 2026-12-19.
+
+## [Unreleased / session] — 2026-12-19
+
+### Added
+- **Module R — Database Scanner: exposure / fingerprinting / live SQLi
+  (OFFENSIVE, own-risk, double-gated).** New module
+  `app/modules/database_scanner.py` +
+  `/api/database-scanner/{disclaimer,capabilities,arm,run,runs}` routes + a
+  dedicated frontend page (`modules.js` `viewDatabaseScanner`, nav id
+  `databasescanner`, "💾 Database Scanner · OFFENSIVE"). **12 genuinely
+  functional capabilities, no placeholders, no fakes.** The module treats
+  databases as the target class they are in most real breaches (exposed
+  ports, weak credentials, version fingerprints, leaked dumps, live SQLi) and
+  runs **REAL, in-process database-protocol servers on loopback** (MySQL 4.1
+  handshake, PostgreSQL startup/SSLRequest, TDS prelogin/LOGIN7, Mongo
+  OP_MSG, Redis RESP), then runs **REAL protocol probes** against them — every
+  byte parsed is a real byte from a real implementation.
+    * **11 LOCAL runners** (loopback / in-project / local SQL engine only —
+      never the internet): `ds_port_survey` (real TCP connects + a
+      refused-port control), `ds_mysql_probe` (real handshake parse **and a
+      real wrong-password auth exchange — ERR 1045 captured**; the
+      native-password scramble is recomputed with the genuine
+      `sha1(p) xor sha1(sha1(sha1(p))^salt)` algorithm on both sides),
+      `ds_postgres_probe` (real SSLRequest + StartupMessage + `server_version`
+      from a real ParameterStatus packet), `ds_mssql_probe` (real TDS prelogin
+      option-stream parse + **real LOGIN7 → real LOGINACK** using the genuine
+      MS-TDS layouts; real ERROR for a bad user), `ds_mongo_probe` (real
+      OP_MSG isMaster/buildInfo through a **real BSON encoder and decoder**,
+      both ways), `ds_redis_probe` (real RESP PING/INFO, `redis_version` from
+      a real reply), `ds_sqlite_forensics` (real .db header/schema/
+      `integrity_check` surgery, **a controlled bit-flip corruption with a
+      measured integrity delta**, and deleted-row residual recovery from raw
+      page bytes), `ds_dumper_audit` (real regex/structure audit of a real
+      .sql dump — embedded passwords, AWS/Stripe/Slack keys, bcrypt — masked,
+      risk-scored), `ds_leaked_credentials` (real credential/token extraction
+      from a real synthetic dump, per-item classification),
+      `ds_sqlite_sqli_lab` (real SQL injection against a **real SQLite engine
+      on a real table**: union-based schema reveal, auth bypass, blind
+      character-by-character extraction, stacked-query DDL), and
+      `ds_automatic_chain` (end-to-end local survey → fingerprint → SQLi →
+      dump-audit chain with a per-step report).
+    * **1 PUBLIC-MODE capability** (`ds_public_db_exposure`, a real
+      open-internet TCP connect + service first-byte probe) that is
+      **scope-gated** — while PUBLIC HACKING MODE is off it is
+      `403 ScopeViolation` in the dispatcher **before a single byte leaves the
+      process**.
+  **Hard boundaries enforced in code, not just stated:** loopback-only lab
+  services on 127.0.0.1 that the module itself starts, writes confined to
+  `data/database_scanner/` (a path escape raises), and a **server-side consent
+  gate** on every capability — attestation phrase → one-shot token → 30 s
+  cooldown → one-shot run, the same contract as malicious-code / windowjumper;
+  a forged, stale or replayed token is `403`.
+  **Tests:** `tests/test_database_scanner.py` (19) — consent-gate contract
+  (wrong phrase/version, no arm, invalid token, before-cooldown, single-use
+  token), scope-boundary (public capability `403` while PUBLIC mode is off,
+  proven to be the public-mode gate and not a bad token; public-mode-on lifts
+  the gate, asserted on gate state only), genuine-behaviour (real MySQL ERR
+  1045 + correct-password auth, real PostgreSQL `server_version`, real TDS
+  LOGINACK/ERROR, real Mongo BSON round-trip, real Redis version, real SQLite
+  corruption delta, real SQLi union/auth-bypass/blind/stacked results, real
+  dump-file credential extraction), and HTTP end-to-end runs proving the
+  consent gate unblocks real execution over the live endpoint. Full suite is
+  now **242 passing** (was 223; +19). `scripts/verify_sweep.py` → **59/59
+  endpoints, 0 failures** (was 56; +3). Frontend nav/views grew 27 → **28**;
+  API prefixes 23 → **24**. Public capability verified only for its
+  default **403-when-off** behaviour — never executed against the internet.
+
+### Verified (live, 2026-12-19)
+- **Test suite: 242 passed** (`pytest tests/ -q`), including the 19 new
+  Database Scanner tests. No regression.
+- **Verification sweep: 59/59 endpoints OK, 0 failures**
+  (`scripts/verify_sweep.py`).
+- All 11 local Database Scanner capabilities return 200 with real output over
+  the live endpoint; `ds_public_db_exposure` returns `403 ScopeViolation`
+  while PUBLIC mode is off (no byte leaves the process by design).
 
 ## [Unreleased / session] — 2026-12-18
 

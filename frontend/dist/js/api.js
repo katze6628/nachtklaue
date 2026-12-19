@@ -72,6 +72,21 @@ export const runMalicious = (capability, token, extra = {}) =>
   post("/malicious-code/run", Object.assign({ capability, token }, extra));
 export const getMaliciousRuns = (limit = 25) => get("/malicious-code/runs?limit=" + limit);
 
+// ---- Database Scanner (offensive, own risk) -------------------------------
+// Same server-side consent contract as the malicious-code module: the UI only
+// displays the disclaimer, performs the attestation, honours the mandatory
+// cooldown, and passes the one-shot token back. The single PUBLIC capability
+// (ds_public_db_exposure) additionally requires the platform PUBLIC HACKING
+// MODE — while it is OFF the scope gate rejects public targets with 403 before
+// any byte is sent. A forged UI can never skip any of these gates.
+export const getDsDisclaimer = () => get("/database-scanner/disclaimer");
+export const getDsCapabilities = () => get("/database-scanner/capabilities");
+export const armDs = (phrase, disclaimer_version) =>
+  post("/database-scanner/arm", { phrase, disclaimer_version });
+export const runDs = (capability, token, extra = {}) =>
+  post("/database-scanner/run", Object.assign({ capability, token }, extra));
+export const getDsRuns = (limit = 25) => get("/database-scanner/runs?limit=" + limit);
+
 // ---- Public Hacking Mode (risky option, server-side consent gate) ---------
 // Lifting the scope gate lets every tool target public IPs / hostnames on the
 // open internet (own risk). Enabling is gated on the BACKEND: attest the

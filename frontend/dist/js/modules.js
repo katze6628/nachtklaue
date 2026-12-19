@@ -5,6 +5,7 @@ import {
   activatePublicMode, deactivatePublicMode,
   getMaliciousDisclaimer, getMaliciousCapabilities, armMalicious,
   runMalicious, getMaliciousRuns,
+  getDsDisclaimer, getDsCapabilities, armDs, runDs, getDsRuns,
 } from "./api.js";
 
 // ===========================================================================
@@ -2364,6 +2365,192 @@ async function viewComboChecker(el) {
 }
 
 // ===========================================================================
+// DATABASE SCANNER — exposure / fingerprint / SQLi (own risk, consent-gated)
+// ===========================================================================
+async function viewDatabaseScanner(el) {
+  head(el, "Database Scanner — Offensive (own risk)");
+  el.append(h("div", { class: "note", style: "border-left:3px solid var(--crimson);padding-left:10px" },
+    "Database exposure, fingerprinting and SQL-injection capabilities. Default " +
+    "scope is LOCAL / loopback / project files (in-process DB lab services with " +
+    "REAL protocol I/O, real SQLite engine for live SQLi). The single " +
+    "PUBLIC-MODE capability is additionally gated by the platform PUBLIC " +
+    "HACKING MODE — without it, public targets are rejected by the scope gate " +
+    "(403) before any byte is sent. Running any of these is at YOUR OWN RISK."));
+
+  // ---- consent gate (server-side) ------------------------------------------
+  let d = null;
+  const gate = h("div", { class: "panel", style: "border-color:var(--crimson)" });
+  el.append(gate);
+  try {
+    d = await getDsDisclaimer();
+    gate.append(
+      h("h2", {}, "Consent gate (server-side)"),
+      h("div", { class: "note", style: "font-size:12.5px;color:var(--text-dim);line-height:1.7;white-space:pre-wrap;margin:8px 0" }, d.text));
+    gate.append(h("div", { class: "note", style: "margin-top:6px" },
+      "Attestation phrase: " + esc(d.phrase) + "   ·   mandatory wait: " +
+      d.cooldown_seconds + " s (server-enforced, not cosmetic)   ·   " +
+      "public targets need PUBLIC HACKING MODE: " +
+      (d.public_mode_active ? "ACTIVE" : "inactive")));
+  } catch (e) { gate.append(h("div", { class: "empty" }, "disclaimer: " + e.message)); }
+
+  // ---- capabilities --------------------------------------------------------
+  let caps = [];
+  const capPanel = h("div", { class: "panel" });
+  el.append(capPanel);
+  try {
+    const r = await getDsCapabilities();
+    caps = Array.isArray(r.capabilities) ? r.capabilities : [];
+    const rows = caps.map((c) => {
+      const pub = c.scope === "PUBLIC-MODE";
+      return [
+        h("td", { class: "mono" }, c.key),
+        h("td", {}, c.label),
+        h("td", {}, c.family),
+        h("td", {}, h("span", { class: "tag", style: pub ? "color:var(--warn);border-color:var(--warn)" : "" }, c.scope)),
+        h("td", {}, c.summary),
+      ];
+    });
+    capPanel.append(h("h2", {}, "Database capabilities"),
+      caps.length ? table(["Key", "Label", "Family", "Scope", "Summary"], rows)
+        : h("div", { class: "empty" }, "no capabilities"));
+    capPanel.append(h("div", { class: "note", style: "margin-top:10px" },
+      "PUBLIC-MODE capabilities require the operator to enable PUBLIC HACKING " +
+      "MODE (Settings → Risky options). Everything else stays local / " +
+      "loopback / project files."));
+  } catch (e) { capPanel.append(h("div", { class: "empty" }, e.message)); }
+
+  // ---- run form (consent-gated) --------------------------------------------
+  const form = h("div", { class: "panel" });
+  el.append(form);
+  form.append(h("h2", {}, "Run database capability"));
+  const capSel = h("select", { id: "ds-cap" }, caps.map((c) =>
+    h("option", { value: c.key }, (c.scope === "PUBLIC-MODE" ? "[PUBLIC] " : "") + c.key + " — " + c.label)));
+  form.append(h("label", {}, "Capability"), capSel);
+
+  const isPub = () => (caps.find((c) => c.key === capSel.value) || {}).scope === "PUBLIC-MODE";
+  const optHost = h("div", { id: "ds-opt-host", style: "display:none" }, [
+    h("label", {}, "Public target host (e.g. 93.184.216.34 or example.com)"),
+    h("input", { id: "ds-host", placeholder: "public host or IP (PUBLIC mode required)" })]);
+  const optPorts = h("div", { id: "ds-opt-ports", style: "display:none" }, [
+    h("label", {}, "Ports (comma-separated, default: 3306,5432,1433,27017,6379)"),
+    h("input", { id: "ds-ports", placeholder: "3306,5432,1433,27017,6379" })]);
+  form.append(optHost, optPorts);
+  function syncOpts() {
+    const pub = isPub();
+    optHost.style.display = pub ? "" : "none";
+    optPorts.style.display = pub ? "" : "none";
+  }
+  capSel.addEventListener("change", syncOpts);
+  syncOpts();
+
+  const phraseIn = h("input", { id: "ds-phrase", type: "password",
+    placeholder: "type the attestation phrase shown above" });
+  const gateBtn = h("button", { class: "btn btn-danger", onclick: doRun }, "I accept — arm & run");
+  const statusLine = h("div", { id: "ds-status", class: "note", style: "margin-top:10px" }, "");
+  form.append(
+    h("div", { class: "hr" }),
+    h("div", { style: "display:flex;gap:10px;align-items:flex-end;flex-wrap:wrap" }, [
+      h("div", { style: "flex:1;min-width:240px" }, [
+        h("label", {}, "Attestation (server-verified, not cosmetic)"), phraseIn]),
+      gateBtn,
+    ]),
+    statusLine,
+  );
+  const out = h("div", { class: "panel" });
+  el.append(out);
+
+  function waitUntilMs(waitUntilUtc, floorMs) {
+    const now = Date.now();
+    let target = Date.parse(waitUntilUtc || "");
+    if (isNaN(target)) target = now + floorMs;
+    return Math.max(0, Math.max(target, now + floorMs) - now);
+  }
+
+  async function doRun() {
+    if (!d) { toast("disclaimer not loaded — cannot attest", "err"); return; }
+    const cap = capSel.value;
+    gateBtn.disabled = true;
+    statusLine.textContent = "arming database scanner …";
+    let token = null, waitMs = 0;
+    try {
+      const arm = await armDs(phraseIn.value, d.disclaimer_version);
+      token = arm.token;
+      waitMs = waitUntilMs(arm.wait_until_utc, (arm.cooldown_seconds || 30) * 1000);
+    } catch (e) {
+      gateBtn.disabled = false;
+      statusLine.textContent = "arm failed: " + e.message +
+        "  (phrase and version are checked on the server)";
+      return;
+    }
+    const endAt = Date.now() + waitMs;
+    statusLine.textContent = "armed — database countdown (server-enforced):";
+    await new Promise((resolve) => {
+      const tick = () => {
+        const rem = Math.max(0, endAt - Date.now());
+        const s = Math.ceil(rem / 1000);
+        statusLine.textContent = "armed — running in " + s + " s (server enforces this gate)…";
+        if (rem <= 0) resolve(); else setTimeout(tick, 200);
+      };
+      tick();
+    });
+    statusLine.textContent = "countdown done — dispatching " + cap + " (own risk)…";
+    const body = {};
+    if (isPub()) {
+      const t = document.getElementById("ds-host").value.trim();
+      if (!t) { gateBtn.disabled = false; statusLine.textContent = "public target required"; return; }
+      body.host = t;
+      const p = document.getElementById("ds-ports").value.trim();
+      if (p) body.ports = p.split(",").map((x) => parseInt(x.trim(), 10)).filter((n) => n > 0);
+    }
+    try {
+      const r = await runDs(cap, token, body);
+      out.innerHTML = "";
+      out.append(h("h2", {}, "Result — " + (r.capability || cap)),
+        h("div", { class: "note", style: "color:var(--err);margin-bottom:8px" },
+          "mode=" + (r.mode || "database") + "  ·  risk: " + (r.risk || "USER'S OWN RISK")),
+        r.safety ? h("div", { class: "note", style: "margin-bottom:8px" },
+          "safety: " + Object.entries(r.safety).map(([k, v]) => `${k}=${v}`).join("  ·  ")) : null,
+        pre(r));
+      if (r.run_id) toast("database run recorded (" + cap + ")", "ok");
+      statusLine.textContent = "done (" + cap + ") — token consumed; re-arm to run again.";
+      loadRuns();
+    } catch (e) {
+      out.innerHTML = "";
+      out.append(h("div", { class: "empty" }, "run: " + e.message));
+      statusLine.textContent = "run blocked/failed: " + e.message;
+    } finally {
+      gateBtn.disabled = false;
+    }
+  }
+
+  // ---- run history ----------------------------------------------------------
+  const histPanel = h("div", { class: "panel" });
+  el.append(histPanel);
+  histPanel.append(h("h2", {}, "Run history"));
+  const histBox = h("div");
+  histPanel.append(histBox);
+  async function loadRuns() {
+    histBox.innerHTML = "";
+    try {
+      const r = await getDsRuns(20);
+      const runs = Array.isArray(r) ? r : (r.runs || []);
+      if (!runs.length) { histBox.append(h("div", { class: "empty" }, "no recorded runs yet")); return; }
+      const rows = runs.map((rec) => [
+        h("td", { class: "mono" }, "#" + (rec.id ?? "—")),
+        h("td", { class: "mono" }, rec.kind || "—"),
+        h("td", { class: "mono" }, rec.target || "—"),
+        h("td", {}, rec.finished_at || rec.started_at || "—"),
+        h("td", {}, rec.status || "—"),
+      ]);
+      histBox.append(table(["ID", "Kind", "Target", "Finished (UTC)", "Status"], rows));
+    } catch (e) {
+      histBox.append(h("div", { class: "empty" }, "runs: " + e.message));
+    }
+  }
+  loadRuns();
+}
+
+// ===========================================================================
 // register core views
 // ===========================================================================
 registerView("ai", viewAI);
@@ -2374,3 +2561,4 @@ registerView("traceless", viewTraceless);
 registerView("googledorks", viewGoogleDorks);
 registerView("combochecker", viewComboChecker);
 registerView("webcamfinder", viewWebcamFinder);
+registerView("databasescanner", viewDatabaseScanner);

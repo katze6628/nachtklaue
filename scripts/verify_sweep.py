@@ -131,6 +131,12 @@ ENDPOINTS = [
     ("GET", "/api/webcam/readiness", None, "webcam readiness", False),
     ("GET", "/api/webcam/capabilities", None, "webcam capability menu", False),
     ("GET", "/api/webcam/runs", None, "webcam run history", False),
+    # Database Scanner (OFFENSIVE) — read-only metadata only; the /run endpoint
+    # is deliberately NOT in the sweep (it executes and needs the consent gate
+    # +, for the public capability, PUBLIC mode).
+    ("GET", "/api/database-scanner/disclaimer", None, "db-scanner consent disclaimer", False),
+    ("GET", "/api/database-scanner/capabilities", None, "db-scanner capability menu", False),
+    ("GET", "/api/database-scanner/runs", None, "db-scanner run history", False),
 ]
 
 client = TestClient(app)

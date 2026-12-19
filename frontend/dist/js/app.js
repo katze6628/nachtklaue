@@ -33,6 +33,7 @@ const NAV = [
     { id: "malwarelab", ico: "🕸", label: "Malware Lab (confined)" },
     { id: "malwarelabrw", ico: "☢", label: "Malware Lab · REAL-WORLD" },
     { id: "maliciouscode", ico: "☠", label: "Malicious Code · OFFENSIVE" },
+    { id: "databasescanner", ico: "💾", label: "Database Scanner · OFFENSIVE" },
     { id: "traceless", ico: "👤", label: "Traceless Operations" },
   ]},
   { group: "Lab & Ops", items: [
@@ -53,6 +54,7 @@ const TITLES = {
   adversary: "Adversary Emulation", malwarelab: "Malware Lab (Confined)",
   malwarelabrw: "Malware Lab — REAL-WORLD (own risk)",
   maliciouscode: "Malicious Code — Offensive (own risk)",
+  databasescanner: "Database Scanner — Offensive (own risk)",
   traceless: "Traceless Operations",
   googledorks: "Google Dorks Abuse — passive OSINT (own risk)",
   combochecker: "Combo List Checker — lab-only credential analysis",
