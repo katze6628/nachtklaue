@@ -20,6 +20,15 @@ function table(cols, rows) {
 function pre(obj) {
   return h("pre", { class: "code" }, typeof obj === "string" ? obj : JSON.stringify(obj, null, 2));
 }
+function esc(s) {
+  return String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+// Parse a one-item-per-line textarea into a clean array (for paths / dorks /
+// webcam page lists). The backend caps list lengths; we just normalise input.
+function lineArr(text) {
+  return String(text || "").split("\n").map((s) => s.trim()).filter(Boolean);
+}
 
 // ===========================================================================
 // AI COMMAND CENTER
@@ -1866,6 +1875,494 @@ async function viewTraceless(el) {
 }
 
 // ===========================================================================
+// PUBLIC-HACKING-MODE gate (reused by the OSINT views).
+// Mirrors the Settings flow: server-authoritative attestation phrase + the
+// mandatory 1-minute wait, then a one-shot token. We only DISPLAY it here —
+// the enforcement is on the backend.
+// ===========================================================================
+function publicModeGate() {
+  const wrap = h("div", { class: "panel", style: "border-color:var(--crimson)" });
+  wrap.append(h("h2", {}, "PUBLIC HACKING MODE gate"));
+  const statusLine = h("div", { class: "note" }, "loading gate state…");
+  wrap.append(statusLine);
+  const body = h("div");
+  wrap.append(body);
+  let disclaimer = null;
+
+  function renderActive(status) {
+    body.innerHTML = "";
+    statusLine.textContent =
+      "STATE: ACTIVE — scope gate is LIFTED. Public discovery is unlocked (own risk).";
+    statusLine.style.color = "var(--err)";
+    body.append(h("div", { class: "note" },
+      "Safety invariants: " + Object.entries(status.safety || {})
+        .map(([k, v]) => `${k}: ${v}`).join("   ·   ")));
+    body.append(h("button", {
+      class: "btn btn-danger",
+      onclick: async () => {
+        try {
+          const r = await deactivatePublicMode();
+          toast("Public Hacking Mode deactivated — scope gate restored", "ok");
+          renderOff(r);
+        } catch (e) { toast("deactivate: " + e.message, "err"); }
+      },
+    }, "Deactivate Public Hacking Mode"));
+  }
+
+  function renderOff() {
+    body.innerHTML = "";
+    statusLine.textContent =
+      "STATE: OFF — scope gate active. The public discovery capability returns 403 until enabled.";
+    statusLine.style.color = "var(--text-dim)";
+    if (!disclaimer) { body.append(h("div", { class: "empty" }, "loading disclaimer…")); return; }
+    body.append(h("div", {
+      class: "note",
+      style: "font-size:12.5px;color:var(--text-dim);line-height:1.7;white-space:pre-wrap;margin:8px 0"
+    }, disclaimer.text));
+    const phraseIn = h("input", {
+      id: "osint-pm-phrase", type: "text",
+      placeholder: "type the attestation phrase (server-verified, case-sensitive)",
+    });
+    const log = h("div", { class: "note", style: "margin-top:10px" }, "");
+    const btn = h("button", { class: "btn btn-danger", onclick: armAndActivate },
+      "I accept the risk — arm & activate");
+    body.append(h("div", { style: "display:flex;gap:10px;align-items:flex-end;flex-wrap:wrap" }, [
+      h("div", { style: "flex:1;min-width:300px" }, [
+        h("label", {}, "Attestation"), phraseIn]),
+      btn,
+    ]), log);
+
+    async function armAndActivate() {
+      btn.disabled = true;
+      log.textContent = "arming (attestation checked server-side)…";
+      try {
+        const arm = await armPublicMode(phraseIn.value.trim(), disclaimer.disclaimer_version);
+        const now = Date.now();
+        let target = Date.parse(arm.wait_until_utc || "");
+        if (isNaN(target)) target = now + (arm.countdown_seconds || 60) * 1000;
+        const endAt = Math.max(target, now + (arm.countdown_seconds || 60) * 1000);
+        await new Promise((resolve) => {
+          const tick = () => {
+            const rem = Math.max(0, endAt - Date.now());
+            log.textContent = "armed — mandatory wait (server-enforced): " + Math.ceil(rem / 1000) + " s remaining…";
+            if (rem <= 0) resolve(); else setTimeout(tick, 250);
+          };
+          tick();
+        });
+        log.textContent = "wait complete — activating Public Hacking Mode…";
+        const r = await activatePublicMode(arm.token);
+        toast("Public Hacking Mode ACTIVATED — scope gate lifted (own risk)", "err");
+        renderActive(r);
+      } catch (e) {
+        log.textContent = "blocked: " + e.message +
+          "  (phrase, version and the 1-minute wait are all enforced server-side)";
+        btn.disabled = false;
+      }
+    }
+  }
+
+  (async () => {
+    try {
+      const [status, d] = await Promise.all([
+        getPublicModeStatus(), getPublicModeDisclaimer(),
+      ]);
+      disclaimer = d;
+      if (status.active) renderActive(status); else renderOff();
+    } catch (e) {
+      statusLine.textContent = "gate status: " + e.message;
+    }
+  })();
+  return wrap;
+}
+
+// ===========================================================================
+// Shared OSINT view factory — drives Google Dorks + Webcam Finder.
+// Both expose the same shape: a local/synthetic family (library / generate /
+// exposure model, offline) + one PUBLIC-mode discovery capability (real,
+// bounded search queries) that is scope-gated on the platform PUBLIC mode.
+// ===========================================================================
+function osintView(cfg) {
+  return async (el) => {
+    head(el, cfg.title);
+    el.append(h("div", { class: "note" }, cfg.intro));
+
+    el.append(publicModeGate());
+
+    // ---- capabilities + readiness ------------------------------------------
+    const info = h("div", { class: "grid grid-2" });
+    el.append(info);
+    let caps = [];
+    let readiness = {};
+    const capPanel = h("div", { class: "panel" });
+    const rdPanel = h("div", { class: "panel" });
+    info.append(capPanel, rdPanel);
+    try {
+      const [cr, rr] = await Promise.all([
+        get("/" + cfg.prefix + "/capabilities"), get("/" + cfg.prefix + "/readiness"),
+      ]);
+      caps = Array.isArray(cr.capabilities) ? cr.capabilities : [];
+      readiness = rr || {};
+      const rows = caps.map((c) => {
+        const pub = c.scope === "PUBLIC-mode";
+        return [
+          h("td", { class: "mono" }, c.key),
+          h("td", {}, c.label || ""),
+          h("td", {}, h("span", { class: "tag", style: pub ? "color:var(--warn);border-color:var(--warn)" : "" }, c.scope)),
+        ];
+      });
+      capPanel.append(h("h2", {}, "Capabilities"),
+        rows.length ? table(["Key", "Capability", "Scope"], rows) : h("div", { class: "empty" }, "none"),
+        h("div", { class: "note", style: "margin-top:10px" },
+          "The PUBLIC-mode capability is rejected with 403 (before any network I/O) while PUBLIC HACKING MODE is OFF."));
+      rdPanel.append(h("h2", {}, "Readiness"));
+      const rdRows = [
+        ["Scope gate", readiness.scope_gate || "—"],
+        ["Public mode", readiness.public_mode_active ? "ACTIVE" : "off (lab-only)"],
+        [cfg.rdLibraryLabel || "Library size", String(readiness[cfg.rdLibraryKey] ?? "—")],
+        ["Public targets need PUBLIC mode", readiness.public_mode_required_for_public_targets ? "yes" : "no"],
+      ];
+      rdPanel.append(table(["Field", "Value"],
+        rdRows.map(([k, v]) => [h("td", {}, k), h("td", {}, v)])));
+    } catch (e) {
+      capPanel.append(h("div", { class: "empty" }, "capabilities: " + e.message));
+      rdPanel.append(h("div", { class: "empty" }, "readiness: " + e.message));
+    }
+
+    // ---- run form ----------------------------------------------------------
+    const form = h("div", { class: "panel" });
+    el.append(form);
+    form.append(h("h2", {}, "Run capability"));
+    const capSel = h("select", { id: cfg.id + "-cap" },
+      caps.map((c) => h("option", { value: c.key },
+        (c.scope === "PUBLIC-mode" ? "[PUBLIC] " : "") + (c.label || c.key))));
+    form.append(h("label", {}, "Capability"), capSel);
+
+    const oTarget = h("div", { id: cfg.id + "-o-target", style: "display:none" }, [
+      h("label", {}, cfg.targetLabel),
+      h("input", { id: cfg.id + "-target", placeholder: cfg.targetPh })]);
+    const oCat = h("div", { id: cfg.id + "-o-cat", style: "display:none" }, [
+      h("label", {}, "Category (optional)"),
+      h("select", { id: cfg.id + "-cat" },
+        [h("option", { value: "" }, "— all —"),
+         ...(readiness.categories || []).map((c) => h("option", { value: c }, c))])]);
+    const oList = h("div", { id: cfg.id + "-o-list", style: "display:none" }, [
+      h("label", { id: cfg.id + "-list-label" }, cfg.exposureListLabel),
+      h("textarea", { id: cfg.id + "-list", rows: "4", placeholder: cfg.exposureListPh,
+        style: "width:100%;font-family:var(--mono)" })]);
+    const oPub = h("div", { id: cfg.id + "-o-pub", style: "display:none" }, [
+      h("label", {}, "Max results (1–12)"),
+      h("input", { id: cfg.id + "-maxres", type: "number", value: "5", min: "1", max: "12" }),
+      h("label", {}, "Search endpoint"),
+      h("input", { id: cfg.id + "-searchurl", value: "https://html.duckduckgo.com/html/",
+        placeholder: "https://html.duckduckgo.com/html/" })]);
+
+    form.append(oTarget, oCat, oList, oPub);
+
+    const pubCap = (k) => k === cfg.publicCapKey;
+    function isLibrary(k) { return k.includes("library"); }
+    function isGenerate(k) { return k.includes("generate"); }
+    function isExposure(k) { return k.includes("exposure"); }
+
+    function sync() {
+      const k = capSel.value;
+      oTarget.style.display = (isGenerate(k) || isExposure(k) || pubCap(k)) ? "" : "none";
+      oCat.style.display = (isLibrary(k) || isGenerate(k)) ? "" : "none";
+      oList.style.display = (isExposure(k) || pubCap(k)) ? "" : "none";
+      oPub.style.display = pubCap(k) ? "" : "none";
+      if (pubCap(k)) {
+        oList.querySelector("textarea").placeholder = cfg.publicListPh;
+      } else {
+        oList.querySelector("textarea").placeholder = cfg.exposureListPh;
+      }
+    }
+    capSel.addEventListener("change", sync);
+    if (caps.length) { capSel.value = caps[0].key; }
+    sync();
+
+    const runBtn = h("button", { class: "btn btn-primary", style: "margin-top:12px" }, "Run");
+    form.append(runBtn);
+
+    const outPanel = h("div", { class: "panel" });
+    el.append(outPanel);
+    outPanel.append(h("h2", {}, "Output"));
+    const outBox = h("div", { id: cfg.id + "-out" });
+    outPanel.append(outBox);
+
+    const histPanel = h("div", { class: "panel" });
+    el.append(histPanel);
+    histPanel.append(h("h2", {}, "Run History"));
+    const histBox = h("div", { id: cfg.id + "-hist" });
+    histPanel.append(histBox);
+
+    function listKeyFor(k) { return pubCap(k) ? cfg.publicListKey : cfg.exposureListKey; }
+
+    async function doRun() {
+      const k = capSel.value;
+      if (!k) { toast("Select a capability", "err"); return; }
+      outBox.innerHTML = "";
+      outBox.append(h("div", { class: "empty" }, "running…"));
+      const body = { capability: k };
+      if (isGenerate(k) || isExposure(k) || pubCap(k)) {
+        const t = document.getElementById(cfg.id + "-target").value.trim();
+        if (!t) { toast("target is required", "err"); return; }
+        body.target = t;
+      }
+      if (isLibrary(k) || isGenerate(k)) {
+        const c = document.getElementById(cfg.id + "-cat").value;
+        if (c) body.category = c;
+      }
+      if (isExposure(k) || pubCap(k)) {
+        body[listKeyFor(k)] = lineArr(document.getElementById(cfg.id + "-list").value);
+      }
+      if (pubCap(k)) {
+        const mr = parseInt(document.getElementById(cfg.id + "-maxres").value, 10);
+        if (Number.isFinite(mr)) body.max_results = mr;
+        body.search_url = document.getElementById(cfg.id + "-searchurl").value.trim() || undefined;
+      }
+      runBtn.disabled = true;
+      try {
+        const r = await post("/" + cfg.prefix + "/run", body);
+        outBox.innerHTML = "";
+        outBox.append(pre(r));
+        refreshHistory();
+        toast("capability " + k + " completed", "ok");
+      } catch (e) {
+        outBox.innerHTML = "";
+        outBox.append(h("div", { class: "empty" }, "Error: " + (e.message || e)));
+      } finally {
+        runBtn.disabled = false;
+      }
+    }
+    runBtn.addEventListener("click", doRun);
+
+    async function refreshHistory() {
+      histBox.innerHTML = "";
+      try {
+        const { runs } = await get("/" + cfg.prefix + "/runs?limit=15");
+        if (!runs || !runs.length) { histBox.append(h("div", { class: "empty" }, "No runs yet")); return; }
+        const rows = runs.map((r) => {
+          const d = r.data || {};
+          return [
+            h("td", { class: "mono" }, String(r.id)),
+            h("td", { class: "mono" }, (r.started_at || "").slice(5, 19)),
+            h("td", { class: "mono" }, (d.capability || r.kind || "").replace("traceless_", "")),
+            h("td", {}, statusBadge(r.status)),
+          ];
+        });
+        histBox.append(table(["ID", "Started", "Capability", "Status"], rows));
+      } catch (e) {
+        histBox.append(h("div", { class: "empty" }, "history: " + (e.message || e)));
+      }
+    }
+    refreshHistory();
+  };
+}
+
+// ===========================================================================
+// GOOGLE DORKS ABUSE — passive-OSINT dorking (public discovery is PUBLIC-mode)
+// ===========================================================================
+const viewGoogleDorks = osintView({
+  id: "gd",
+  prefix: "google-dorks",
+  title: "Google Dorks Abuse — passive OSINT (own risk)",
+  intro: "Search-engine dorking to surface exposed admin panels, backups, " +
+    "secrets and uploads. The LOCAL family (curated dork library, ready-to-paste " +
+    "dork generation, and a deterministic exposure simulation on your own " +
+    "declared paths) is offline and needs no consent. gd_public_exposure performs " +
+    "REAL bounded read-only search queries and requires PUBLIC HACKING MODE; with " +
+    "it OFF it is rejected with 403 before a single byte is sent.",
+  targetLabel: "Target domain / scope",
+  targetPh: "e.g. example.com",
+  exposureListKey: "paths",
+  exposureListLabel: "Declared site paths (one per line) — simulated, never contacted",
+  exposureListPh: "/admin\n/backup.sql\n/wp-config.php",
+  publicCapKey: "gd_public_exposure",
+  publicListKey: "dorks",
+  publicListPh: "site:example.com inurl:admin\nfiletype:pdf example.com",
+  rdLibraryKey: "dork_library_size",
+  rdLibraryLabel: "Dork library size",
+});
+
+// ===========================================================================
+// WEBCAM FINDER — public-webcam OSINT discovery (public discovery is PUBLIC-mode)
+// ===========================================================================
+const viewWebcamFinder = osintView({
+  id: "wc",
+  prefix: "webcam",
+  title: "Webcam Finder — public-webcam OSINT (own risk)",
+  intro: "Location-driven passive OSINT: search-engine operators enumerate the " +
+    "public live-webcam pages a city, hotel, mall, beach or attraction already " +
+    "exposes. The LOCAL family (curated pattern library, ready-to-paste query " +
+    "generation, and a deterministic exposure simulation on your own declared " +
+    "pages) is offline and needs no consent. wc_public_discovery performs REAL " +
+    "bounded read-only search queries and requires PUBLIC HACKING MODE; with it " +
+    "OFF it is rejected with 403 before a single byte is sent.",
+  targetLabel: "Location / venue / keyword",
+  targetPh: "e.g. Berlin or Mall of Berlin",
+  exposureListKey: "pages",
+  exposureListLabel: "Declared webcam pages (one per line) — simulated, never contacted",
+  exposureListPh: "harbor cam feed\nhotel webcam page\nbeach cam live",
+  publicCapKey: "wc_public_discovery",
+  publicListKey: "patterns",
+  publicListPh: "webcam\nlive cam",
+  rdLibraryKey: "pattern_library_size",
+  rdLibraryLabel: "Pattern library size",
+});
+
+// ===========================================================================
+// COMBO LIST CHECKER — lab-only credential-list analysis (NO public, NO gate)
+// ===========================================================================
+async function viewComboChecker(el) {
+  head(el, "Combo List Checker — lab-only credential analysis");
+  el.append(h("div", { class: "note" }, [
+    h("strong", {}, "Lab-only, offline."),
+    " Real per-combo hash computation (MD5 / SHA-1 / SHA-256 / NTLM), real " +
+    "entropy + policy scoring, and REAL offline validation against the operator's " +
+    "project-confined lab credential registry (hashes only, under " +
+    "data/combo_checker/). No network I/O and no consent gate — nothing is sent " +
+    "and nothing is destructive. Seed the registry below to enable verification.",
+  ]));
+
+  // ---- readiness -----------------------------------------------------------
+  const rdPanel = h("div", { class: "panel" });
+  el.append(rdPanel);
+  rdPanel.append(h("h2", {}, "Readiness"));
+  let registryCount = 0;
+  try {
+    const rd = await get("/combo-checker/readiness");
+    registryCount = rd.lab_registry_accounts || 0;
+    rdPanel.append(table(["Field", "Value"], [
+      [h("td", {}, "Network I/O"), h("td", {}, rd.network_io || "—")],
+      [h("td", {}, "Consent gate"), h("td", {}, rd.no_consent_gate ? "none (lab-only)" : "—")],
+      [h("td", {}, "Registry accounts"), h("td", {}, String(registryCount))],
+      [h("td", {}, "Registry file"), h("td", { class: "mono", style: "font-size:11px" }, rd.registry_file || "—")],
+    ]));
+  } catch (e) {
+    rdPanel.append(h("div", { class: "empty" }, "readiness: " + e.message));
+  }
+
+  // ---- lab registry manager ------------------------------------------------
+  const regPanel = h("div", { class: "panel" });
+  el.append(regPanel);
+  regPanel.append(h("h2", {}, "Lab credential registry (hash-only)"));
+  const regForm = h("div", { class: "grid grid-3", style: "align-items:flex-end" }, [
+    h("div", {}, [h("label", {}, "Username"), h("input", { id: "cc-reg-user", placeholder: "labadmin" })]),
+    h("div", {}, [h("label", {}, "Password (stored as hash only)"), h("input", { id: "cc-reg-pass", type: "password", placeholder: "LabPass9!" })]),
+    h("div", {}, [h("label", {}, "Domain (optional)"), h("input", { id: "cc-reg-domain", placeholder: "lab.local" })]),
+  ]);
+  regPanel.append(regForm);
+  const regAdd = h("button", { class: "btn btn-primary", style: "margin-top:10px" }, "Add to registry");
+  const regList = h("div", { id: "cc-reg-list", style: "margin-top:12px" });
+  regPanel.append(regAdd, regList);
+
+  async function refreshReg() {
+    regList.innerHTML = "";
+    try {
+      const r = await post("/combo-checker/registry", { action: "list" });
+      const accounts = (r && r.accounts) ? r.accounts : (Array.isArray(r) ? r : []);
+      if (!accounts.length) { regList.append(h("div", { class: "empty" }, "Registry empty — add a lab account to enable verification.")); return; }
+      const rows = accounts.map((a) => [
+        h("td", { class: "mono" }, a.username || "—"),
+        h("td", { class: "mono" }, a.domain || "—"),
+        h("td", { class: "mono" }, (a.hash_algo || "sha256") + ":" + (a.password_hash_prefix || "…")),
+        h("td", {}, [
+          h("button", {
+            class: "btn btn-danger", style: "margin-top:2px",
+            onclick: async () => {
+              try {
+                await post("/combo-checker/registry", { action: "remove", username: a.username });
+                toast("removed " + a.username, "ok");
+                refreshReg();
+              } catch (e) { toast("remove: " + e.message, "err"); }
+            },
+          }, "Remove"),
+        ]),
+      ]);
+      regList.append(table(["Username", "Domain", "Stored hash (truncated)", ""], rows));
+    } catch (e) {
+      regList.append(h("div", { class: "empty" }, "registry: " + (e.message || e)));
+    }
+  }
+  regAdd.addEventListener("click", async () => {
+    const username = document.getElementById("cc-reg-user").value.trim();
+    const password = document.getElementById("cc-reg-pass").value;
+    const domain = document.getElementById("cc-reg-domain").value.trim();
+    if (!username || !password) { toast("username and password required", "err"); return; }
+    try {
+      await post("/combo-checker/registry", { action: "add", username, password, domain: domain || undefined });
+      toast("added " + username + " to lab registry", "ok");
+      document.getElementById("cc-reg-pass").value = "";
+      refreshReg();
+    } catch (e) { toast("add: " + e.message, "err"); }
+  });
+  refreshReg();
+
+  // ---- analyze -------------------------------------------------------------
+  const anPanel = h("div", { class: "panel" });
+  el.append(anPanel);
+  anPanel.append(h("h2", {}, "Analyse a combo list"));
+  const anText = h("textarea", { id: "cc-an-text", rows: "6", placeholder: "user1:pass1\nuser2:pass2\nroot:toor",
+    style: "width:100%;font-family:var(--mono)" });
+  const anVerify = h("input", { id: "cc-an-verify", type: "checkbox", checked: true });
+  anPanel.append(
+    h("label", {}, "Combo list (user:pass, one per line)"), anText,
+    h("label", { style: "margin-top:8px;display:inline-flex;gap:6px;align-items:center" }, [anVerify, "Verify against lab registry (real hash match)"]),
+  );
+  const anBtn = h("button", { class: "btn btn-primary", style: "margin-top:12px" }, "Analyse");
+  anPanel.append(anBtn);
+  const anOut = h("div", { id: "cc-an-out", style: "margin-top:12px" });
+  anPanel.append(anOut);
+  anBtn.addEventListener("click", async () => {
+    const text = document.getElementById("cc-an-text").value;
+    if (!text.trim()) { toast("paste a combo list first", "err"); return; }
+    anOut.innerHTML = "";
+    anOut.append(h("div", { class: "empty" }, "analysing…"));
+    try {
+      const r = await post("/combo-checker/analyze", { text, verify_hashes: document.getElementById("cc-an-verify").checked });
+      anOut.innerHTML = "";
+      anOut.append(pre(r));
+    } catch (e) {
+      anOut.innerHTML = "";
+      anOut.append(h("div", { class: "empty" }, "Error: " + (e.message || e)));
+    }
+  });
+
+  // ---- wordlist mine -------------------------------------------------------
+  const minePanel = h("div", { class: "panel" });
+  el.append(minePanel);
+  minePanel.append(h("h2", {}, "Mine a local wordlist for candidate combos"));
+  const mUsers = h("input", { id: "cc-mine-users", placeholder: "root,admin,labadmin (comma-separated)" });
+  const mMax = h("input", { id: "cc-mine-max", type: "number", value: "12", min: "1", max: "50" });
+  const mWords = h("textarea", { id: "cc-mine-words", rows: "5", placeholder: "word\nword\nword (one per line) — local wordlist",
+    style: "width:100%;font-family:var(--mono)" });
+  minePanel.append(
+    h("label", {}, "Usernames (comma-separated)"), mUsers,
+    h("label", {}, "Max combos (1–50)"), mMax,
+    h("label", {}, "Wordlist (one per line)"), mWords,
+  );
+  const mineBtn = h("button", { class: "btn btn-primary", style: "margin-top:12px" }, "Mine");
+  minePanel.append(mineBtn);
+  const mineOut = h("div", { id: "cc-mine-out", style: "margin-top:12px" });
+  minePanel.append(mineOut);
+  mineBtn.addEventListener("click", async () => {
+    const usernames = String(document.getElementById("cc-mine-users").value || "")
+      .split(",").map((s) => s.trim()).filter(Boolean);
+    const words = lineArr(document.getElementById("cc-mine-words").value);
+    if (!usernames.length || !words.length) { toast("usernames AND wordlist required", "err"); return; }
+    const max_combos = parseInt(document.getElementById("cc-mine-max").value, 10) || 12;
+    mineOut.innerHTML = "";
+    mineOut.append(h("div", { class: "empty" }, "mining…"));
+    try {
+      const r = await post("/combo-checker/wordlist-mine", { text: words.join("\n"), usernames, max_combos });
+      mineOut.innerHTML = "";
+      mineOut.append(pre(r));
+    } catch (e) {
+      mineOut.innerHTML = "";
+      mineOut.append(h("div", { class: "empty" }, "Error: " + (e.message || e)));
+    }
+  });
+}
+
 // ===========================================================================
 // register core views
 // ===========================================================================
@@ -1874,3 +2371,6 @@ registerView("tasks", viewTasks);
 registerView("network", viewNetwork);
 registerView("vuln", viewVuln);
 registerView("traceless", viewTraceless);
+registerView("googledorks", viewGoogleDorks);
+registerView("combochecker", viewComboChecker);
+registerView("webcamfinder", viewWebcamFinder);

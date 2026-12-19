@@ -31,8 +31,9 @@ from app.routers import system as system_router
 from app.routers import tasks as tasks_router
 from app.services.scope import check_scope, ScopeViolation
 from app.modules import (
-    adversary, exploit, forensics, linuxsec, malware, malware_lab,
-    network, packets, password, traceless, vuln, websec, windows,
+    adversary, combo_checker, exploit, forensics, google_dorks, linuxsec,
+    malware, malware_lab, network, packets, password, traceless, vuln,
+    websec, webcam, windows,
 )
 from app import vm
 
@@ -124,7 +125,8 @@ app.add_middleware(
 # Register all security-module handlers with the task engine
 # ---------------------------------------------------------------------------
 for _mod in (network, vuln, websec, windows, linuxsec, malware,
-             malware_lab, exploit, password, forensics, adversary, traceless):
+             malware_lab, exploit, password, forensics, adversary, traceless,
+             combo_checker, google_dorks, webcam):
     engine.register_handler(_mod.MODULE, _mod._handler)
 
 
@@ -846,6 +848,247 @@ async def wj_runs(limit: int = 25):
 
 
 app.include_router(wj_router)
+
+
+# ---------------------------------------------------------------------------
+# GOOGLE DORKS — search-engine abuse / passive exposure (own risk)
+#
+# Passive OSINT technique: well-formed search-engine operators surface hidden
+# admin panels, exposed databases, API keys, upload dirs and backup files on a
+# target already on the open internet. The LOCAL family (curated dork library,
+# ready-to-paste set generation, and a deterministic exposure simulation on
+# operator-supplied data) is offline and needs no consent. The PUBLIC
+# capability (gd_public_exposure) performs REAL bounded read-only search-engine
+# queries and is DOUBLE-gated: it requires the platform PUBLIC HACKING MODE
+# (scope gate) AND the module PUBLIC-family gate; with it OFF it raises
+# ScopeViolation -> 403 before a single byte is sent.
+# ---------------------------------------------------------------------------
+gd_router = APIRouter(prefix="/api/google-dorks", tags=["google-dorks"])
+
+
+class GdRunBody(BaseModel):
+    capability: str = Field(min_length=2, max_length=40)
+    target: str | None = Field(default=None, min_length=2, max_length=300)
+    category: str | None = Field(default=None, min_length=2, max_length=40)
+    paths: list[str] | None = Field(default=None, max_length=500)
+    dorks: list[str] | None = Field(default=None, max_length=64)
+    search_url: str | None = Field(default=None, min_length=8, max_length=500)
+    max_results: int | None = Field(default=None, ge=1, le=12)
+
+
+@gd_router.get("/readiness")
+async def gd_readiness():
+    """Check Google Dorks module readiness (capabilities, public-mode state)."""
+    return google_dorks.readiness()
+
+
+@gd_router.get("/capabilities")
+async def gd_capabilities():
+    """Menu of dork capabilities (local + public) and their scopes."""
+    return {"capabilities": google_dorks.list_capabilities()}
+
+
+@gd_router.post("/run")
+async def gd_run(body: GdRunBody):
+    """Run a dork capability.
+
+    Local capabilities run offline. The public capability additionally
+    requires the platform PUBLIC HACKING MODE (scope gate); a public target
+    with public mode OFF raises ScopeViolation -> 403 before any network I/O.
+    """
+    kw = {k: getattr(body, k) for k in
+          ("target", "category", "paths", "dorks", "search_url", "max_results")
+          if getattr(body, k) is not None}
+    try:
+        return await google_dorks.run_async(body.capability.lower(), **kw)
+    except ScopeViolation as exc:
+        raise HTTPException(403, str(exc))
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@gd_router.get("/runs")
+async def gd_runs(limit: int = 25):
+    """List recorded dork runs (all kinds)."""
+    from sqlalchemy import select
+    kinds = tuple("gd_" + c["key"] for c in google_dorks.list_capabilities())
+    async with SessionLocal() as s:
+        res = await s.execute(
+            select(ScanResult).where(ScanResult.kind.in_(kinds))
+            .order_by(ScanResult.id.desc()).limit(limit))
+        return {"runs": [r.to_dict() for r in res.scalars().all()]}
+
+
+app.include_router(gd_router)
+
+
+# ---------------------------------------------------------------------------
+# COMBO LIST CHECKER — credential-list analysis (LAB-ONLY, OFFLINE)
+#
+# This module answers "which of these credentials are real / valid / risky?"
+# ENTIRELY in the lab, with no network and no consent gate: it performs real
+# per-combo hash computation (MD5 / SHA-1 / SHA-256 / NTLM), real entropy +
+# policy checks, and REAL offline validation against the operator's
+# project-confined lab credential registry (data/combo_checker/, hashes only).
+# It also mines a local wordlist for candidate combos. There is nothing to arm
+# because nothing is sent and nothing is destructive.
+# ---------------------------------------------------------------------------
+cc_router = APIRouter(prefix="/api/combo-checker", tags=["combo-checker"])
+
+
+class CcAnalyzeBody(BaseModel):
+    text: str | None = Field(default=None, max_length=200000)
+    path: str | None = Field(default=None, min_length=2, max_length=500)
+    verify_hashes: bool = True
+
+
+class CcRegistryBody(BaseModel):
+    action: str = Field(default="list", min_length=2, max_length=12)
+    username: str | None = Field(default=None, min_length=1, max_length=120)
+    password: str | None = Field(default=None, min_length=1, max_length=200)
+    hash_algo: str = "sha256"
+    domain: str | None = Field(default=None, max_length=120)
+    notes: str = ""
+
+
+class CcMineBody(BaseModel):
+    text: str | None = Field(default=None, max_length=200000)
+    path: str | None = Field(default=None, min_length=2, max_length=500)
+    usernames: list[str] | None = Field(default=None, max_length=64)
+    max_combos: int = Field(default=12, ge=1, le=50)
+
+
+@cc_router.get("/readiness")
+async def cc_readiness():
+    """Check combo-checker readiness (lab registry, no network)."""
+    return combo_checker.readiness()
+
+
+@cc_router.get("/capabilities")
+async def cc_capabilities():
+    """Menu of combo-checker capabilities (all local/offline)."""
+    return {"capabilities": combo_checker.list_capabilities()}
+
+
+@cc_router.post("/analyze")
+async def cc_analyze(body: CcAnalyzeBody):
+    """REAL offline combo-list analysis (hashes, entropy, policy, registry)."""
+    try:
+        return await combo_checker.run_async(
+            "cc_analyze", text=body.text, path=body.path,
+            verify_hashes=body.verify_hashes)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@cc_router.post("/registry")
+async def cc_registry(body: CcRegistryBody):
+    """Manage the operator's local lab credential registry (hash-only)."""
+    try:
+        return await combo_checker.run_async(
+            "cc_registry", action=body.action, username=body.username,
+            password=body.password, hash_algo=body.hash_algo,
+            domain=body.domain, notes=body.notes)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@cc_router.post("/wordlist-mine")
+async def cc_mine(body: CcMineBody):
+    """Mine a local wordlist for candidate combos (offline, no network)."""
+    try:
+        return await combo_checker.run_async(
+            "cc_wordlist_mine", text=body.text, path=body.path,
+            usernames=body.usernames, max_combos=body.max_combos)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@cc_router.get("/runs")
+async def cc_runs(limit: int = 25):
+    """List recorded combo-checker runs (all kinds)."""
+    from sqlalchemy import select
+    kinds = tuple("cc_" + c["key"] for c in combo_checker.list_capabilities())
+    async with SessionLocal() as s:
+        res = await s.execute(
+            select(ScanResult).where(ScanResult.kind.in_(kinds))
+            .order_by(ScanResult.id.desc()).limit(limit))
+        return {"runs": [r.to_dict() for r in res.scalars().all()]}
+
+
+app.include_router(cc_router)
+
+
+# ---------------------------------------------------------------------------
+# WEBCAM FINDER — public-webcam OSINT discovery (own risk)
+#
+# Location-driven passive OSINT: search-engine operators enumerate the public
+# live-webcam pages a city, hotel, mall, beach or attraction already exposes.
+# The LOCAL family (curated pattern library, ready-to-paste query generation,
+# and a deterministic exposure simulation on operator-supplied data) is
+# offline and needs no consent. The PUBLIC capability (wc_public_discovery)
+# performs REAL bounded read-only search queries and requires the platform
+# PUBLIC HACKING MODE; with it OFF it raises ScopeViolation -> 403 before a
+# single byte is sent. Every finding is annotated with the location / privacy
+# exposure the feed implies.
+# ---------------------------------------------------------------------------
+wc_router = APIRouter(prefix="/api/webcam", tags=["webcam"])
+
+
+class WcRunBody(BaseModel):
+    capability: str = Field(min_length=2, max_length=40)
+    target: str | None = Field(default=None, min_length=2, max_length=300)
+    category: str | None = Field(default=None, min_length=2, max_length=40)
+    pages: list[str] | None = Field(default=None, max_length=500)
+    patterns: list[str] | None = Field(default=None, max_length=64)
+    search_url: str | None = Field(default=None, min_length=8, max_length=500)
+    max_results: int | None = Field(default=None, ge=1, le=12)
+
+
+@wc_router.get("/readiness")
+async def wc_readiness():
+    """Check webcam-finder readiness (capabilities, public-mode state)."""
+    return webcam.readiness()
+
+
+@wc_router.get("/capabilities")
+async def wc_capabilities():
+    """Menu of webcam-discovery capabilities (local + public) and scopes."""
+    return {"capabilities": webcam.list_capabilities()}
+
+
+@wc_router.post("/run")
+async def wc_run(body: WcRunBody):
+    """Run a webcam-discovery capability.
+
+    Local capabilities run offline. The public capability additionally
+    requires the platform PUBLIC HACKING MODE; with it OFF it raises
+    ScopeViolation -> 403 before any network I/O.
+    """
+    kw = {k: getattr(body, k) for k in
+          ("target", "category", "pages", "patterns", "search_url", "max_results")
+          if getattr(body, k) is not None}
+    try:
+        return await webcam.run_async(body.capability.lower(), **kw)
+    except ScopeViolation as exc:
+        raise HTTPException(403, str(exc))
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@wc_router.get("/runs")
+async def wc_runs(limit: int = 25):
+    """List recorded webcam-discovery runs (all kinds)."""
+    from sqlalchemy import select
+    kinds = tuple("wc_" + c["key"] for c in webcam.list_capabilities())
+    async with SessionLocal() as s:
+        res = await s.execute(
+            select(ScanResult).where(ScanResult.kind.in_(kinds))
+            .order_by(ScanResult.id.desc()).limit(limit))
+        return {"runs": [r.to_dict() for r in res.scalars().all()]}
+
+
+app.include_router(wc_router)
 
 
 # ---------------------------------------------------------------------------

@@ -8,6 +8,61 @@
 ## [Unreleased / session] — 2026-12-18
 
 ### Added
+- **Three new modules (O / P / Q) — 2026-12-18.**
+  - **O — Google Dorks Abuse (passive OSINT, own-risk, scope-gated).** New
+    module `app/modules/google_dorks.py` + `/api/google-dorks/{readiness,
+    capabilities,run,runs}` routes + a dedicated frontend page
+    (`modules.js` `viewGoogleDorks`, nav id `googledorks`, "🔎 Google Dorks
+    Abuse"). **4 capabilities, no placeholders/fakes**: 3 local/analytical —
+    `gd_dork_library` (curated, categorised, risk-rated dork library),
+    `gd_generate` (ready-to-paste dork set for a target domain), and
+    `gd_exposure_model` (deterministic simulation of which dorks surface an
+    operator-declared site on its own paths) — operate on operator-supplied
+    text only, no I/O, no consent gate. 1 PUBLIC-MODE capability
+    (`gd_public_exposure`, a REAL bounded, read-only, capped search-engine
+    query) is **double-gated** — the dispatcher requires PUBLIC HACKING MODE
+    to be ON (`_cap_public_or_raise`) *and* the runner additionally passes the
+    domain through `check_scope` (the platform scope gate): while off it is
+    `403 ScopeViolation` in the dispatcher **before any network I/O** (no
+    separate module consent gate — the public-mode consent is the boundary).
+    12 dedicated tests (`tests/test_google_dorks.py`).
+  - **P — Combo List Checker (lab-only, offline).** New module
+    `app/modules/combo_checker.py` + `/api/combo-checker/{readiness,
+    capabilities,analyze,registry,wordlist-mine,runs}` routes + a dedicated
+    frontend page (`modules.js` `viewComboChecker`, nav id `combochecker`,
+    "🔑 Combo List Checker"). **3 lab-only capabilities, no network I/O (no
+    scope gate, no consent gate — nothing is sent)**: `cc_analyze` (REAL
+    offline per-combo analysis — real hash computation MD5/SHA-1/SHA-256/NTLM,
+    real Shannon entropy + a real length/class/pattern/leet policy check, and
+    REAL offline validation against the operator's project-confined hash-only
+    lab registry in `data/combo_checker/`, plus duplicate-password cluster
+    reporting), `cc_registry` (manages that hash-only lab registry —
+    add/list/remove, never round-trips plaintext), and `cc_wordlist_mine`
+    (mines a local wordlist for candidate combos, offline). All operate on
+    operator-supplied text / local project files only. 14 dedicated tests
+    (`tests/test_combo_checker.py`).
+  - **Q — Webcam Finder (public-webcam OSINT, own-risk, scope-gated).** New
+    module `app/modules/webcam.py` + `/api/webcam/{readiness,capabilities,
+    run,runs}` routes + a dedicated frontend page (`modules.js`
+    `viewWebcamFinder`, nav id `webcamfinder`, "📷 Webcam Finder"). **4
+    capabilities, no placeholders/fakes**: 3 local/analytical — `wc_library`
+    (curated, categorised, exposure-rated webcam-discovery pattern library),
+    `wc_generate` (ready-to-paste discovery query set for a location/venue),
+    and `wc_exposure_model` (deterministic simulation of which patterns
+    surface operator-declared webcam pages) — operate on operator-supplied
+    text only, no I/O, no consent gate. 1 PUBLIC-MODE capability
+    (`wc_public_discovery`, a REAL bounded, read-only, capped search-engine
+    query for public webcams, keyword-targeted) is gated by the PUBLIC HACKING
+    MODE **setting** check in the dispatcher (`_cap_public_or_raise`) — a
+    keyword/location query has no IP or domain to run through `check_scope`,
+    so the public-mode setting is the boundary: while off it is
+    `403 ScopeViolation` in the dispatcher **before any network I/O** (no
+    separate module consent gate). 13 dedicated tests
+    (`tests/test_webcam.py`).
+  Public capabilities were **not** executed against the internet by design —
+  verified only that they return `403 ScopeViolation` while PUBLIC mode is off.
+  Frontend nav/views grew 24 → **27**; full suite is now **223 passing** (was
+  184; +39).
 - **Traceless Operations — Identity Hiding & Traffic Obfuscation module (N)
   (defensive / educational, fully offline).** New module
   `app/modules/traceless.py` + `/api/traceless/{readiness,capabilities,run,runs}`

@@ -66,7 +66,7 @@ but not supervised by NACHTKLAUE.
 Async SQLAlchemy 2.0 over aiosqlite. `NKT_DATA_DIR` env var relocates the
 whole data store (tests use a temp dir).
 
-## 4. API surface (16 prefixes)
+## 4. API surface (23 prefixes)
 
 | Prefix | Highlights |
 |---|---|
@@ -88,6 +88,9 @@ whole data store (tests use a temp dir).
 | `/api/malicious-code` | OFFENSIVE module (own risk) — 31 caps; local/loopback run anywhere, PUBLIC-MODE caps scope-gated (`403` before I/O while off) + module consent gate |
 | `/api/windowjumper` | Windows-specific DESTRUCTIVE module (own risk) — 15 caps; local/loopback run anywhere, PUBLIC-MODE caps scope-gated + module consent gate |
 | `/api/traceless` | identity-hiding & traffic-obfuscation — 8 fully-offline, deterministic simulations on synthetic data (no I/O leaves the process → no consent/scope gate) |
+| `/api/google-dorks` | passive-OSINT module (own risk) — 4 caps: 3 local/analytical (dork library, dork generator, exposure model) on operator text only; `gd_public_exposure` (real bounded read-only search) double-gated by PUBLIC-mode setting + `check_scope` on the domain → `403` before I/O while off |
+| `/api/combo-checker` | lab-only credential-list analysis — 3 caps (`cc_analyze` real hash/entropy/policy + offline registry validation, `cc_registry` hash-only lab registry, `cc_wordlist_mine`), no network I/O → no consent/scope gate |
+| `/api/webcam` | public-webcam OSINT module (own risk) — 4 caps: 3 local/analytical (pattern library, discovery-query generator, exposure model); `wc_public_discovery` (real bounded read-only search, keyword-targeted) gated by the PUBLIC-mode setting → `403` before I/O while off |
 
 WebSocket: `ws://127.0.0.1:8080/ws` — events `hardware`, `task`, `ai`.
 
@@ -95,14 +98,14 @@ WebSocket: `ws://127.0.0.1:8080/ws` — events `hardware`, `task`, `ai`.
 
 - `index.html` + `css/app.css` (dark industrial theme, cyber-cat branding)
 - `js/api.js` — fetch wrappers, WebSocket client, view registry (`registerView`)
-- `js/app.js` — nav (24 items), routing, topbar engine controls,
+- `js/app.js` — nav (27 items), routing, topbar engine controls,
   Overview + System Monitor views, hardware live-tail
-- `js/modules.js` — all remaining 22 views (security modules, AI center,
+- `js/modules.js` — all remaining 25 views (security modules, AI center,
   tasks, VMs, tools, reports, settings)
 
-**All 24 nav entries are registered** (verified 2026-12-18; the count grew
-with Malware Lab REAL-WORLD, Malicious Code OFFENSIVE, WINDOWJUMPER and
-Traceless Operations).
+**All 27 nav entries are registered** (verified 2026-12-18; the count grew
+with Malware Lab REAL-WORLD, Malicious Code OFFENSIVE, WINDOWJUMPER, Traceless
+Operations, Google Dorks Abuse, Combo List Checker and Webcam Finder).
 
 ## 6. Security module capability matrix (as-built)
 

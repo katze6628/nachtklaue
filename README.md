@@ -19,8 +19,8 @@ Honest status (details in [`DEVELOPMENT_STATUS.md`](DEVELOPMENT_STATUS.md)):
 
 | Area | Status |
 |---|---|
-| Backend (FastAPI, 20 API prefixes), SQLite persistence, task engine | ✅ working, 184 automated tests + 47/47 endpoint sweep |
-| Frontend dashboard (24 views, vanilla ES modules, no build step) | ✅ working |
+| Backend (FastAPI, 23 API prefixes), SQLite persistence, task engine | ✅ working, 223 automated tests |
+| Frontend dashboard (27 views, vanilla ES modules, no build step) | ✅ working |
 | Ollama integration (model auto-detect, streaming, 6 agent roles) | ✅ working |
 | Hardware monitoring (CPU/RAM/swap/disk + AMD GPU via rocm-smi **or** pure sysfs fallback) | ✅ working, live-verified |
 | Linux security audit (sshd, SUID/SGID, kernel, accounts, **package-vulnerability audit** with CVE enrichment) | ✅ working, read-only, no root |
@@ -29,6 +29,9 @@ Honest status (details in [`DEVELOPMENT_STATUS.md`](DEVELOPMENT_STATUS.md)):
 | Virtualization management (KVM/QEMU profiles, isolation, RAM guards) | ✅ implemented; starting VMs needs host-admin steps (below) |
 | Malicious Code — OFFENSIVE (own-risk) | ✅ 31 genuinely functional capabilities (24 original + 7 post-exploit / network-offensive), scope-gated: public ones `403` until PUBLIC mode is on, and they send no packet until then |
 | Traceless Operations — Identity Hiding & Traffic Obfuscation (defensive / educational) | ✅ 8 fully functional, deterministic, **fully offline** simulations on synthetic data (VPN chain, proxy chain, traffic shaping, identity obfuscation, browser fingerprinting, path diversion, connection churn, Tor-style circuit relay); no packet is transmitted and no host state is modified |
+| Google Dorks Abuse — passive OSINT (own-risk, scope-gated) | ✅ 4 genuinely functional capabilities: 3 local/analytical (curated dork library, ready-to-paste dork generator for a target domain, exposure model) on operator-supplied text only; 1 PUBLIC-MODE passive search-engine query (`gd_public_exposure`) that is double-gated (PUBLIC-mode setting + `check_scope` on the domain) — `403 ScopeViolation` **before any network I/O** until PUBLIC mode is on |
+| Combo List Checker — lab-only credential analysis | ✅ 3 genuinely functional, **fully offline** capabilities (per-combo real hash computation MD5/SHA-1/SHA-256/NTLM + real Shannon entropy + real policy check + offline validation against a hash-only project registry, plus duplicate-password cluster reporting); no network I/O |
+| Webcam Finder — public-webcam OSINT (own-risk, scope-gated) | ✅ 4 genuinely functional capabilities: 3 local/analytical (curated pattern library, ready-to-paste discovery-query generator for a location/venue, exposure model) on operator-supplied text only; 1 PUBLIC-MODE passive search-engine query for public webcams (`wc_public_discovery`) gated by the PUBLIC-mode setting — `403 ScopeViolation` **before any network I/O** until PUBLIC mode is on |
 
 Tool-gated capabilities (nmap, hashcat, Ghidra, YARA, TSK, Impacket, …)
 report `installed: false` in the Tool Manager until you install them —
@@ -80,8 +83,8 @@ Ollama via `host-gateway`. The native install above is the primary path.
 ## Verify
 
 ```bash
-venv/bin/python -m pytest tests/ -q          # 184 tests
-venv/bin/python scripts/verify_sweep.py      # exercises all 47 endpoints
+venv/bin/python -m pytest tests/ -q          # 223 tests
+venv/bin/python scripts/verify_sweep.py      # exercises all 56 endpoints
 ```
 
 Exit code 0 on both means the platform is healthy.

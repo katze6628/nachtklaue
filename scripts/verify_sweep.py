@@ -113,6 +113,24 @@ ENDPOINTS = [
     ("GET", "/api/traceless/readiness", None, "traceless readiness", False),
     ("GET", "/api/traceless/capabilities", None, "traceless capability menu", False),
     ("GET", "/api/traceless/runs", None, "traceless run history", False),
+    # Google Dorks Abuse — passive OSINT (own risk). Read-only metadata only.
+    # /run is deliberately NOT in the sweep (it executes; the public capability
+    # is double-gated and needs PUBLIC mode).
+    ("GET", "/api/google-dorks/readiness", None, "google-dorks readiness", False),
+    ("GET", "/api/google-dorks/capabilities", None, "google-dorks capability menu", False),
+    ("GET", "/api/google-dorks/runs", None, "google-dorks run history", False),
+    # Combo List Checker — lab-only credential analysis, fully offline.
+    # Read-only metadata only. /analyze, /registry, /wordlist-mine are
+    # deliberately NOT in the sweep (they execute, like other modules' /run).
+    ("GET", "/api/combo-checker/readiness", None, "combo-checker readiness", False),
+    ("GET", "/api/combo-checker/capabilities", None, "combo-checker capability menu", False),
+    ("GET", "/api/combo-checker/runs", None, "combo-checker run history", False),
+    # Webcam Finder — public-webcam OSINT (own risk). Read-only metadata only.
+    # /run is deliberately NOT in the sweep (it executes; the public capability
+    # is gated by PUBLIC mode).
+    ("GET", "/api/webcam/readiness", None, "webcam readiness", False),
+    ("GET", "/api/webcam/capabilities", None, "webcam capability menu", False),
+    ("GET", "/api/webcam/runs", None, "webcam run history", False),
 ]
 
 client = TestClient(app)
